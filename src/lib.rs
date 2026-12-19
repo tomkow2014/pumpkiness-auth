@@ -1,0 +1,311 @@
+mod commands;
+mod config;
+mod feedback;
+use feedback::tell;
+mod protection;
+mod state;
+
+use pumpkin_plugin_api::{
+    Context, Player, Plugin, PluginMetadata, Server,
+    events::*,
+    host::player::{BedrockKickOptions, JavaKickOptions},
+    permissions::FS_WRITE_DATA,
+    register_plugin, scheduler,
+    text::TextComponent,
+    uuid,
+};
+use state::State;
+use std::{
+    net::{IpAddr, SocketAddr},
+    sync::{Arc, Mutex},
+    time::Instant,
+};
+
+struct PumpkinEssAuth;
+macro_rules! restricted {
+    ($apply:ident) => {
+        $apply!(
+            PlayerChatEvent,
+            PlayerMoveEvent,
+            PlayerInteractEvent,
+            PlayerInteractEntityEvent,
+            PlayerInteractAtEntityEvent,
+            BlockPlaceEvent,
+            InventoryClickEvent,
+            InventoryDragEvent,
+            InventoryCreativeEvent,
+            CraftItemEvent,
+            PlayerDropItemEvent,
+            PlayerPickupArrowEvent,
+            PlayerItemConsumeEvent,
+            PlayerSwapHandsEvent,
+            PlayerBucketEmptyEvent,
+            PlayerBucketFillEvent,
+            PlayerEditBookEvent
+        );
+    };
+}
+
+#[derive(Clone)]
+struct Gate(Arc<Mutex<State>>);
+
+impl Plugin for PumpkinEssAuth {
+    fn new() -> Self {
+        Self
+    }
+
+    fn metadata(&self) -> PluginMetadata {
+        PluginMetadata {
+            name: "pumpkinessauth".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            description: env!("CARGO_PKG_DESCRIPTION").into(),
+            authors: vec!["PumpkinEssAuth contributors".into()],
+            dependencies: vec![],
+            permissions: vec![FS_WRITE_DATA.into()],
+        }
+    }
+
+    async fn on_load(&self, context: Context) -> Result<(), String> {
+        let state = State::load(context.get_data_folder().into())
+            .map_err(|e| format!("Cannot load PumpkinEssAuth data: {e}"))?;
+        let gate = Gate(Arc::new(Mutex::new(state)));
+        commands::register(&context, &gate).await?;
+        macro_rules! listen {
+            ($($event:ty),*) => {$(context.register_event_handler::<$event, _>(gate.clone(), EventPriority::Highest, true);)*}
+        }
+        listen!(
+            EntityPickupItemEvent,
+            PlayerCommandSendEvent,
+            PlayerJoinEvent,
+            PlayerCommandPreprocessEvent,
+            BlockBreakEvent
+        );
+        // Give history plugins a chance to observe the actual logout point.
+        context.register_event_handler::<PlayerLeaveEvent, _>(
+            gate.clone(),
+            EventPriority::Lowest,
+            true,
+        );
+        restricted!(listen);
+        scheduler::schedule_repeating_task(20, 20, move |server| {
+            let gate = gate.clone();
+            async move { gate.check_timeouts(server).await }
+        });
+        Ok(())
+    }
+}
+
+register_plugin!(PumpkinEssAuth);
+
+// Pumpkin currently returns a socket address, including an ephemeral port.
+fn client_ip(player: &Player) -> Option<IpAddr> {
+    let address = player.get_ip();
+    let ip = address
+        .parse::<SocketAddr>()
+        .map(|a| a.ip())
+        .or_else(|_| address.parse::<IpAddr>())
+        .ok()?
+        .to_canonical();
+    (!ip.is_unspecified() && !ip.is_multicast()).then_some(ip)
+}
+
+impl EventHandler<PlayerJoinEvent> for Gate {
+    async fn handle(&self, server: Server, handle: EventRef<'_, PlayerJoinEvent>) {
+        let Ok(event) = handle.get() else { return };
+        let address = client_ip(&event.player);
+        self.0
+            .lock()
+            .unwrap()
+            .set_address(event.player.as_entity().get_id(), address);
+        let ip = if !self.0.lock().unwrap().config.sessions.allow_operators
+            && server.get_op_manager().is_op(event.player.get_id())
+        {
+            None
+        } else {
+            address
+        };
+        let prompt = self.0.lock().unwrap().connect(
+            event.player.as_entity().get_id(),
+            &event.player.get_name(),
+            &uuid::to_string(event.player.get_id()),
+            ip,
+            Instant::now(),
+        );
+        if self.locked(&event.player) {
+            self.protect(&event.player).await;
+        } else if !self.restore(&event.player, false).await {
+            return;
+        }
+        tell(&event.player, prompt, false);
+    }
+}
+
+impl EventHandler<PlayerLeaveEvent> for Gate {
+    async fn handle(&self, _: Server, handle: EventRef<'_, PlayerLeaveEvent>) {
+        if let Ok(event) = handle.get() {
+            self.0.lock().unwrap().leave(
+                event.player.as_entity().get_id(),
+                &event.player.get_name(),
+                client_ip(&event.player),
+                Instant::now(),
+            );
+            // Pumpkin removes the player from tracking before this callback
+            // and snapshots their NBT after it returns. Await staging here.
+            self.stage_disconnect(&event.player).await;
+        }
+    }
+}
+
+impl EventHandler<PlayerCommandPreprocessEvent> for Gate {
+    async fn handle(&self, server: Server, handle: EventRef<'_, PlayerCommandPreprocessEvent>) {
+        let Ok(mut event) = handle.get() else { return };
+        let id = event.player.as_entity().get_id();
+        let command = event.command.trim_start().trim_start_matches('/');
+        let verb = command
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if !commands::recognized(&verb) && self.0.lock().unwrap().signed_in(id) {
+            return;
+        }
+        let command = command.to_owned();
+        let cancelled = event.cancelled;
+        event.cancelled = true;
+        event.command.clear();
+        if handle.set(event).is_err() || cancelled {
+            return;
+        }
+        let Ok(event) = handle.get() else { return };
+        let player = &event.player;
+        if commands::recognized(&verb) && verb.starts_with("force") {
+            if self.locked(player)
+                || !player.has_permission(commands::permission(&verb)).await
+                || self.locked(player)
+            {
+                tell(
+                    player,
+                    "You must be signed in and have permission to do that.",
+                    true,
+                );
+                return;
+            }
+            let input = command
+                .split_once(char::is_whitespace)
+                .map_or("", |(_, rest)| rest);
+            match commands::admin(self, &server, &verb, input).await {
+                Ok(message) => tell(player, &message, false),
+                Err(message) => tell(player, &message, true),
+            }
+            return;
+        }
+        let result = self.0.lock().unwrap().authenticate(
+            id,
+            &player.get_name(),
+            uuid::to_string(player.get_id()),
+            &command,
+            Instant::now(),
+        );
+        let penalty = self.0.lock().unwrap().kicks.remove(&id);
+        if let Some(seconds) = penalty {
+            kick(
+                player,
+                &format!("Too many failed logins. Try again in {seconds}s."),
+            )
+            .await;
+            return;
+        }
+        match result {
+            Ok(message) => {
+                if verb == "logout" {
+                    self.protect(player).await;
+                } else if verb != "changepassword"
+                    && !self.restore(player, verb == "register").await
+                {
+                    return;
+                }
+                tell(player, message, false)
+            }
+            Err(message) => tell(player, &message, true),
+        }
+    }
+}
+
+impl Gate {
+    async fn check_timeouts(&self, server: Server) {
+        let now = Instant::now();
+        if !self.0.lock().unwrap().has_expired(now) {
+            return;
+        }
+        for player in server.get_all_players() {
+            let id = player.as_entity().get_id();
+            if !self.0.lock().unwrap().expired(id, now) {
+                continue;
+            }
+            kick(&player, "Authentication timed out. Please reconnect.").await;
+        }
+    }
+
+    fn locked(&self, player: &Player) -> bool {
+        !self
+            .0
+            .lock()
+            .unwrap()
+            .signed_in(player.as_entity().get_id())
+    }
+}
+
+macro_rules! restrict {
+    ($($event:ty),*) => {$(
+        impl EventHandler<$event> for Gate {
+            async fn handle(&self, _: Server, handle: EventRef<'_, $event>) {
+                let Ok(mut event) = handle.get() else { return };
+                if !event.cancelled && self.locked(&event.player) {
+                    event.cancelled = true;
+                    let _ = handle.set(event);
+                }
+            }
+        }
+    )*}
+}
+
+restricted!(restrict);
+
+impl EventHandler<BlockBreakEvent> for Gate {
+    async fn handle(&self, _: Server, handle: EventRef<'_, BlockBreakEvent>) {
+        let Ok(mut event) = handle.get() else { return };
+        if event.player.as_ref().is_some_and(|p| self.locked(p)) {
+            event.cancelled = true;
+            let _ = handle.set(event);
+        }
+    }
+}
+
+async fn kick(player: &Player, message: &str) {
+    if let Some(java) = player.as_java() {
+        java.kick(JavaKickOptions::new(TextComponent::text(message)))
+            .await;
+    } else if let Some(bedrock) = player.as_bedrock() {
+        bedrock
+            .kick(BedrockKickOptions {
+                message: message.into(),
+                ..Default::default()
+            })
+            .await;
+    }
+}
+
+impl EventHandler<EntityPickupItemEvent> for Gate {
+    async fn handle(&self, server: Server, handle: EventRef<'_, EntityPickupItemEvent>) {
+        let Ok(mut event) = handle.get() else { return };
+        if !event.cancelled
+            && server
+                .get_all_players()
+                .iter()
+                .any(|p| p.as_entity().get_id() == event.entity_id as u32 && self.locked(p))
+        {
+            event.cancelled = true;
+            let _ = handle.set(event);
+        }
+    }
+}

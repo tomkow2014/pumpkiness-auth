@@ -1,0 +1,223 @@
+# PumpkinEssAuth
+
+Local password registration and login for Pumpkin `0.3.0+26.4-26.70`.
+Runs independently of PumpkinEss and needs no external account service.
+
+## Play
+
+| Command | What happens |
+| --- | --- |
+| `/register <password> <confirm>` | Repeat the same new password twice to claim your name and sign in. |
+| `/login <password>` or `/l <password>` | Sign in when prompted or after logging out. |
+| `/logout` | Stay connected and return to the login prompt with a fresh deadline. |
+| `/changepassword <old> <new>` | Verify your current password and save a new one while signed in. |
+
+By default, use a unique password with at least 10 characters, up to 100 characters,
+without whitespace. Wait five seconds after a failed password check.
+Use the same name and capitalization each time. By default, names are reserved
+case-insensitively and the server-provided UUID must match.
+
+Use Tab to complete the command name. The plugin does not suggest password
+values. It consumes credentials before normal command dispatch.
+Until login, it cancels other commands and listens for movement, chat,
+block changes, interactions, item drops and inventory events to cancel them.
+
+## Login effects
+
+After restoring the player, PumpkinEssAuth displays a fading greeting above
+the hotbar, plays a quiet amethyst chime and shows a small burst of end rod
+particles. Only the signing-in player receives them. These effects also run
+on registration, session restoration and forced login. Disable any of them
+individually under `login_effects`. Chat feedback stays visible.
+
+## Reconnect sessions
+
+After registration or password login, a disconnect starts a two-minute
+window. Rejoin with the same exact name, UUID and IP address to resume.
+Repeated reconnects keep the original deadline. Expiry affects the next
+reconnect and does not interrupt play. Operators need to sign in by default. Enable
+`sessions.allow_operators` to let them resume under the same rules.
+
+Sessions stay in memory and disappear on restart. Logging out, changing
+or resetting a password, or joining with a mismatched address or UUID
+invalidates the session. Forced login does not create a reconnect session.
+
+**Shared network warning.** Offline usernames and UUIDs can be reproduced.
+Someone sharing your public IP could reconnect under your name during this
+window. Use `/logout` before leaving a shared network. Set
+`sessions.reconnect_seconds` to `0` on untrusted shared networks or if a
+proxy hides the original client IP.
+
+## Administration
+
+Use the server console or a signed-in player with the corresponding permission.
+Each command defaults to operator level 4. Use the exact player name.
+Console history and external logging tools may retain typed passwords.
+
+| Command | Permission | Effect |
+| --- | --- | --- |
+| `/forceregister <player> <password>` | `pumpkinessauth:command.forceregister` | Create an account without signing it in. Existing accounts are protected. |
+| `/forcelogin <player>` | `pumpkinessauth:command.forcelogin` | Sign an online player into a registered account without a password. |
+| `/forcelogout <player>` | `pumpkinessauth:command.forcelogout` | Return the player to the login prompt or revoke an offline reconnect session. |
+| `/forcechangepassword <player> <new>` | `pumpkinessauth:command.forcechangepassword` | Reset the password and sign the player out if online. |
+
+Registration and resets also work offline. An account created offline binds
+to the UUID on its first successful login, including a forced login. Verify
+the player's identity before using `/forcelogin`.
+
+## Build and install
+
+```sh
+rustup toolchain install 1.100.1 --profile minimal --target wasm32-wasip3
+cargo +1.100.1 build --locked --release --target wasm32-wasip3
+cargo test --locked --release
+```
+
+1. Copy `target/wasm32-wasip3/release/pumpkin_ess_auth.wasm` to `plugins/`.
+2. For a standalone offline Java server, set `online_mode = false` in the
+   existing `[networking.java]` section of `pumpkin.toml`. Keep access private
+   during setup. Approve `fs.write.data` when loading the plugin.
+3. Verify `Loaded pumpkinessauth (0.8.0)` and test the login gate before
+   allowing players in. Have trusted players claim existing names first,
+   especially staff. Anyone who connects first can claim an unregistered name.
+
+Back up `plugins/data/pumpkinessauth/accounts-v1.json` privately. It stores
+UUIDs, random 16-byte salts and scrypt hashes (N = 32768, r = 8, p = 3).
+A missing file starts an empty account database. A malformed file prevents
+the plugin from loading. Pumpkin can still accept players without the plugin.
+
+## Configure
+
+The plugin creates `plugins/data/pumpkinessauth/config.yml` on first load.
+Restart Pumpkin after editing. Omitted settings use these defaults.
+
+```yaml
+login_effects:
+  action_bar: true
+  particles: true
+  sound: true
+ip_limits:
+  registrations: 0
+  logged_in: 0
+sessions:
+  allow_operators: false
+  reconnect_seconds: 120
+failed_logins:
+  limit: 3
+  cooldown_seconds: 60
+protection:
+  game_mode: adventure
+  at_spawn: true  # Wait at spawn until login, then return to the saved location
+  empty_inventory: true
+  invulnerable: true
+  vision: blindness
+names:
+  min_length: 3
+  max_length: 16
+  block_case_variants: true
+password:
+  min_length: 10
+  max_length: 100
+  require_uppercase: false
+  require_lowercase: false
+  require_digit: false
+  require_symbol: false
+timeouts:
+  register_seconds: 120
+  login_seconds: 60
+cooldowns:
+  register_seconds: 2
+  login_seconds: 5
+```
+
+- Both IP limits default to unlimited (`0`). Use the real client IP when
+  forwarding connections. Families and other players behind the same public
+  address share the limits.
+- `registrations` counts accounts created from each IP. When enabled, new
+  accounts store their registration IP in the account database. Accounts
+  created while disabled, before upgrading or by offline `/forceregister`
+  have no recorded address and do not count. Online forced registration counts.
+- `logged_in` counts simultaneous authenticated players, including restored
+  sessions and forced logins. Logout and disconnect free a slot immediately.
+- Name limits apply to new registrations, including administrator registrations.
+  With `block_case_variants` enabled, registering `steve` reserves `Steve` too.
+  Disable it to allow distinct spellings with distinct UUIDs. Existing accounts
+  keep working when limits change. Older lowercase records reserve every case
+  variant until the original UUID signs in and the exact spelling is saved.
+- Password rules apply to registration, changes and resets. Choose lengths from 1 to
+  100 characters. Whitespace is prohibited. Digits are 0–9. Symbols are
+  non-alphanumeric characters such as `!` or `#`.
+- Timeouts start on join. Players who miss the deadline are disconnected.
+  Failed attempts do not extend it. Successful authentication clears it.
+- Cooldowns apply per name after a failed attempt, including mismatched
+  registration passwords, and survive reconnects until the timer expires.
+- Failed password checks on `/login` or `/l` count toward `failed_logins.limit`.
+  On the last attempt Pumpkin kicks the player and enforces the longer of
+  the penalty and normal login cooldowns. Attempts during cooldown do not
+  count. Reconnecting does not reset the count. Success, a password reset,
+  a kick at the limit, or inactivity for five minutes (longer if the cooldown
+  is longer) clears it. Set `limit: 0` to disable kicks.
+- Set an individual timer to `0` to disable it. Unknown fields and invalid
+  values prevent loading. Check the startup log before opening the server.
+
+## Before authentication
+
+Each protection setting works independently. Players wait at the surface
+above the current dimension’s spawn, with inventory, armor and offhand
+temporarily stored in their player data. Set `vision` to `blindness`,
+`darkness` or `off`. Invulnerability is temporary. Login, registration,
+session restoration and forced login return the player to their saved
+position with their items. Waiting players enter Adventure by default.
+Set `game_mode` to `survival` to use Survival or `off` to keep the original
+mode. Authentication restores the previous mode. Logout reapplies protection.
+
+### Disconnect and recovery
+
+On a normal disconnect, Pumpkin removes the player from the world and then
+fires the leave event before saving. PumpkinEssAuth uses that event to store
+the original coordinates, rotation, dimension, game mode and inventory in the player's
+NBT under `pumpkinessauth`. Pumpkin saves the ordinary position at the surface
+above that dimension’s spawn and the inventory empty. This also happens when
+a reconnect session is available. Disconnecting again before signing in
+preserves the original return point and items. The existing `at_spawn` and
+`empty_inventory` switches control both disconnect and login behavior.
+
+**Back up player data before upgrading.** Keep the plugin installed for
+restoration. Removing it while players are staged leaves their items and
+return points in custom data until the plugin is available again. Avoid
+plugins that strip custom entity data. To retire the plugin, disable
+`at_spawn` and `empty_inventory`, set `game_mode` to `off` and let staged
+players sign in and disconnect before removing it.
+
+If a crash skips the leave event, the last save may still contain the
+original position and inventory. Java 26.4 on Pumpkin 0.3.0 also stages
+players when commands are published, before the initial chunk center and
+position are chosen. Bedrock sends its initial position before the join
+hook, so it depends on a successful previous disconnect save. This also
+matters on the first connection after upgrading.
+
+**Java location privacy.** Java's initial Play Login packet can include
+the last death location before the password prompt. PumpkinEssAuth alone
+cannot remove that field. Players also learn their current dimension.
+Waiting at spawn protects the logout position, which is a separate value.
+The plugin runs independently and requires no proxy.
+
+### Disconnect regression test
+
+After building, run `python3 -B tests/disconnect.py` from the auth directory
+in this workspace. It uses the shared Java bot and a temporary loopback
+server. It inspects saved player NBT before reconnecting, restarts the
+server and checks password and session restoration.
+
+## Limits
+
+- The gate runs after connection. Other plugins can act on join before login.
+  Only actions that fire supported cancellable events are covered. Test your
+  plugin combination on a private server before use.
+- Use a protected connection. Password commands can be visible to clients,
+  proxies, packet loggers and other plugins. Never reuse a Microsoft password.
+- Password hashing runs synchronously and needs about 32 MiB of working
+  memory plus plugin overhead. Throttling applies per name. There is no
+  global rate limit or self-service password recovery.
+- Tested with Java 26.4 on a disposable offline server. Bedrock and proxy
+  identity forwarding remain untested.

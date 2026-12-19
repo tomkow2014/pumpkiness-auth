@@ -1,0 +1,18 @@
+[package]
+name = "pumpkin-ess-auth"
+description = "PumpkinEssAuth — Local player authentication for Pumpkin servers."
+version = "0.8.0"
+edition = "2024"
+license = "GPL-3.0-only"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+pumpkin-plugin-api = { git = "https://github.com/Pumpkin-MC/Pumpkin.git", tag = "0.3.0+26.4-26.70" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+scrypt = { version = "0.11", default-features = false }
+getrandom = "0.4.4"
+subtle = "2"
