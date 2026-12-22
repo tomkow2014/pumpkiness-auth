@@ -1,6 +1,6 @@
 use crate::{Gate, tell};
 use pumpkin_plugin_api::{
-    Context, Server,
+    Context, Player, Server,
     command::{
         Arg, ArgumentType, Command, CommandError, CommandNode, CommandSender, ConsumedArgs,
         StringType,
@@ -30,6 +30,62 @@ const COMMANDS: &[(&str, &str, &str)] = &[
         "player password",
     ),
 ];
+
+const RELOAD: &str = "Reload the configuration";
+const RELOADED: &str = "PumpkinEssAuth configuration reloaded.";
+
+fn help_lines() -> impl Iterator<Item = (&'static str, String)> {
+    COMMANDS
+        .iter()
+        .map(|&(verb, description, args)| {
+            let mut usage = format!("/{verb}");
+            for arg in args.split_whitespace() {
+                usage.push_str(&format!(" <{arg}>"));
+            }
+            if verb == "login" {
+                usage.push_str(" (alias /l)");
+            }
+            (verb, format!("{usage} — {description}"))
+        })
+        .chain([
+            ("help", "/pea help — Show this help".into()),
+            ("reload", format!("/pea reload — {RELOAD}")),
+        ])
+}
+
+fn privileged(verb: &str) -> bool {
+    verb == "reload" || verb.starts_with("force")
+}
+
+pub async fn manage(gate: &Gate, player: &Player, verb: &str, extra: bool) {
+    if !matches!(verb, "help" | "reload") || extra {
+        tell(player, "Use /pea help.", true);
+    } else if verb == "help" {
+        tell(player, "PumpkinEssAuth", false);
+        for (name, line) in help_lines() {
+            if !privileged(name)
+                || (!gate.locked(player) && player.has_permission(permission(name)).await)
+            {
+                tell(player, &line, false);
+            }
+        }
+    } else if gate.locked(player)
+        || !player.has_permission(permission("reload")).await
+        || gate.locked(player)
+    {
+        tell(
+            player,
+            "You must be signed in and have permission to do that.",
+            true,
+        );
+    } else {
+        let result = gate.0.lock().unwrap().reload();
+        match result {
+            Ok(()) => tell(player, RELOADED, false),
+            Err(e) => tell(player, &format!("Could not reload config.toml. {e}"), true),
+        }
+    }
+}
 
 pub fn recognized(verb: &str) -> bool {
     verb == "l" || COMMANDS.iter().any(|(name, _, _)| *name == verb)
@@ -86,6 +142,27 @@ impl CommandHandler for Handler {
         server: Server,
         args: ConsumedArgs,
     ) -> Result<i32, CommandError> {
+        if sender.is_console() && self.verb == "help" {
+            for (_, line) in help_lines() {
+                sender.send_system_message(crate::feedback::message(&line, false));
+            }
+            return Ok(1);
+        }
+        if sender.is_console() && self.verb == "reload" {
+            let result = self.gate.0.lock().unwrap().reload();
+            return match result {
+                Ok(()) => {
+                    sender.send_system_message(TextComponent::text(RELOADED));
+                    Ok(1)
+                }
+                Err(e) => {
+                    sender.send_error(TextComponent::text(&format!(
+                        "Could not reload config.toml. {e}"
+                    )));
+                    Ok(0)
+                }
+            };
+        }
         if !sender.is_console() || !self.verb.starts_with("force") {
             sender.send_system_message(TextComponent::text("Use this command directly in game."));
             return Ok(0);
@@ -108,38 +185,57 @@ impl CommandHandler for Handler {
 }
 
 pub async fn register(context: &Context, gate: &Gate) -> Result<(), String> {
-    for &(name, description, argument) in COMMANDS {
+    let handler = |verb, argument| Handler {
+        gate: gate.clone(),
+        verb,
+        argument,
+    };
+    let mut root = Command::new(&["pea".into()], "PumpkinEssAuth commands")
+        .execute(handler("help", ""))
+        .then(CommandNode::literal("help").execute(handler("help", "")))
+        .then(CommandNode::literal("reload").execute(handler("reload", "")));
+    for (name, description, argument) in COMMANDS.iter().copied().chain([
+        ("pea", "Use PumpkinEssAuth commands", ""),
+        ("reload", RELOAD, ""),
+    ]) {
         let permission = permission(name);
         context.register_permission(&Permission {
             node: permission.clone(),
             description: description.into(),
-            default: if name.starts_with("force") {
+            default: if privileged(name) {
                 PermissionDefault::Op(PermissionLevel::Four)
             } else {
                 PermissionDefault::Allow
             },
             children: vec![],
         })?;
-        let mut names = vec![name.into()];
+        if matches!(name, "pea" | "reload") {
+            continue;
+        }
+        let mut names: Vec<String> = vec![name.into()];
         if name == "login" {
             names.push("l".into());
         }
-        let handler = Handler {
-            gate: gate.clone(),
-            verb: name,
-            argument,
+        let greedy = || {
+            CommandNode::argument(argument, &ArgumentType::String(StringType::Greedy))
+                .execute(handler(name, argument))
         };
+        for alias in &names {
+            let node = CommandNode::literal(alias);
+            root = root.then(if argument.is_empty() {
+                node.execute(handler(name, argument))
+            } else {
+                node.then(greedy())
+            });
+        }
         let command = Command::new(&names, description);
-        // Greedy accepts punctuation without a password suggestion provider.
         let command = if argument.is_empty() {
-            command.execute(handler)
+            command.execute(handler(name, argument))
         } else {
-            command.then(
-                CommandNode::argument(argument, &ArgumentType::String(StringType::Greedy))
-                    .execute(handler),
-            )
+            command.then(greedy())
         };
         context.register_command(command, permission).await;
     }
+    context.register_command(root, permission("pea")).await;
     Ok(())
 }

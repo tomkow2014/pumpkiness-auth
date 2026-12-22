@@ -12,8 +12,8 @@ def check(root, enabled):
     folder.mkdir(parents=True)
     shutil.copy(PROJECT / "target/wasm32-wasip3/release/pumpkin_ess_auth.wasm", root / "plugins")
     if not enabled:
-        (folder / "config.yml").write_text(
-            "login_effects: {action_bar: false, particles: false, sound: false}\n"
+        (folder / "config.toml").write_text(
+            "login_effects = {action_bar = false, particles = false, sound = false}\n"
         )
     with start(root) as (port, _, _), connect(port) as (bot, events):
         expect(events, "Register with")

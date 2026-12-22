@@ -48,67 +48,16 @@ pub enum WaitingMode {
     Off,
 }
 
-fn commented(yaml: &str) -> String {
+fn commented(input: &str) -> String {
     let mut result = String::new();
     let mut section = "";
-    for line in yaml.lines() {
-        // Remove only complete 0.7.0 comment blocks directly above their section.
-        let legacy = match line {
-            "ip_limits:" => {
-                "# Zero disables each limit. Proxies must forward real client addresses.\n# registrations caps new accounts per IP and stores the address when enabled.\n# logged_in caps simultaneous authenticated players sharing an address."
-            }
-            "protection:" => {
-                "# Waiting mode choices are adventure, survival and off. Vision accepts blindness, darkness and off.\n# at_spawn and empty_inventory also protect the player save on disconnect."
-            }
-            "sessions:" => {
-                "# Reconnect window after disconnect, in seconds. Zero disables it.\n# A shared IP can allow impersonation, especially if operators are included."
-            }
-            "failed_logins:" => {
-                "# Kick after this many wrong passwords (zero disables kicks). The penalty survives reconnects."
-            }
-            "timeouts:" => {
-                "# Seconds from joining until a kick. Zero disables the corresponding deadline."
-            }
-            "cooldowns:" => {
-                "# Minimum seconds between failed attempts, separate from the kick penalty."
-            }
-            "names:" => {
-                "# Limits apply to new accounts. Blocking case variants reserves Alex and alex together."
-            }
-            "password:" => {
-                "# Length in characters. Rules apply to new passwords, including admin resets."
-            }
-            _ => "",
-        };
-        if !legacy.is_empty()
-            && let Some(prefix) = result
-                .strip_suffix('\n')
-                .and_then(|s| s.strip_suffix(legacy))
-            && (prefix.is_empty() || prefix.ends_with('\n'))
-        {
-            result.truncate(prefix.len());
-        }
-        if !line.starts_with([' ', '#'])
-            && let Some((key, _)) = line.split_once(':')
-        {
-            section = key;
-            if !result.is_empty()
-                && !result.ends_with("\n\n")
-                && !result
-                    .lines()
-                    .next_back()
-                    .unwrap_or_default()
-                    .trim_start()
-                    .starts_with('#')
-            {
-                result.push('\n');
-            }
+    for line in input.lines() {
+        if let Some(name) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            section = name;
         }
         result.push_str(line);
-        if line.starts_with(' ')
-            && !line.contains('#')
-            && let Some((key, value)) = line.trim().split_once(':')
-            && !value.trim().is_empty()
+        if !line.contains('#')
+            && let Some((key, _)) = line.split_once(" = ")
         {
             let hint = match (section, key) {
                 ("ip_limits", "registrations") => {
@@ -296,19 +245,23 @@ impl Default for Cooldowns {
 
 impl Config {
     pub fn load(path: &Path) -> io::Result<Self> {
-        let yaml = match fs::read_to_string(path) {
-            Ok(yaml) => yaml,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let defaults = Self::default();
-                fs::write(
-                    path,
-                    commented(&serde_yaml_ng::to_string(&defaults).map_err(io::Error::other)?),
-                )?;
-                return Ok(defaults);
+        let exists = path.try_exists()?;
+        let legacy = path.with_extension("yml");
+        let config: Self = if exists {
+            let input = fs::read_to_string(path)?;
+            if input.trim().is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Empty configuration",
+                ));
             }
-            Err(e) => return Err(e),
+            toml::from_str(&input).map_err(io::Error::other)?
+        } else if legacy.try_exists()? {
+            serde_yaml_ng::from_slice(&fs::read(&legacy)?)
+                .map_err(|e| io::Error::other(format!("{}: {e}", legacy.display())))?
+        } else {
+            Self::default()
         };
-        let config: Self = serde_yaml_ng::from_str(&yaml).map_err(io::Error::other)?;
         if !(1..=config.names.max_length).contains(&config.names.min_length) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -334,41 +287,9 @@ impl Config {
                 "password requires 1 <= min_length <= max_length <= 100 and room for all required character types",
             ));
         }
-        // Append missing sections without reformatting existing settings.
-        let mut updated = yaml.clone();
-        if !yaml
-            .lines()
-            .any(|line| line.trim_start().starts_with("allow_operators:"))
-        {
-            updated = updated.replacen("sessions:\n", "sessions:\n  allow_operators: false\n", 1);
-        }
-        if !yaml
-            .lines()
-            .any(|line| line.trim_start().starts_with("game_mode:"))
-        {
-            updated = updated.replacen("protection:\n", "protection:\n  game_mode: adventure\n", 1);
-        }
-        for key in [
-            "names",
-            "sessions",
-            "protection",
-            "failed_logins",
-            "ip_limits",
-            "login_effects",
-        ] {
-            if !yaml
-                .lines()
-                .any(|line| line.starts_with(&format!("{key}:")))
-            {
-                let defaults = serde_yaml_ng::to_value(&config).map_err(io::Error::other)?;
-                let section = std::collections::BTreeMap::from([(key, &defaults[key])]);
-                updated.push('\n');
-                updated.push_str(&serde_yaml_ng::to_string(&section).map_err(io::Error::other)?);
-            }
-        }
-        let updated = commented(&updated);
-        if updated != yaml && serde_yaml_ng::from_str::<Self>(&updated).is_ok() {
-            let tmp = path.with_extension("yml.tmp");
+        if !exists {
+            let updated = commented(&toml::to_string_pretty(&config).map_err(io::Error::other)?);
+            let tmp = path.with_extension("toml.tmp");
             fs::write(&tmp, updated)?;
             fs::rename(tmp, path)?;
         }
@@ -410,26 +331,28 @@ mod tests {
 
     #[test]
     fn inline_comments_preserve_custom_notes() {
-        let old = "# My setup\n# Seconds from joining until a kick. Zero disables the corresponding deadline.\ntimeouts:\n  login_seconds: 42  # My deadline\n  register_seconds: 90\ncooldowns:\n  login_seconds: 3\n";
+        let old = "# My setup\n[timeouts]\nlogin_seconds = 42  # My deadline\nregister_seconds = 90\n[cooldowns]\nlogin_seconds = 3\n";
         let updated = commented(old);
         assert_eq!(
             updated,
-            "# My setup\ntimeouts:\n  login_seconds: 42  # My deadline\n  register_seconds: 90  # Time to register before a kick (0 = off)\n\ncooldowns:\n  login_seconds: 3  # Wait after a wrong password\n"
+            "# My setup\n[timeouts]\nlogin_seconds = 42  # My deadline\nregister_seconds = 90  # Time to register before a kick (0 = off)\n[cooldowns]\nlogin_seconds = 3  # Wait after a wrong password\n"
         );
         assert_eq!(commented(&updated), updated);
     }
 
     #[test]
     fn config_defaults_overrides_and_validation() {
-        let path = std::env::temp_dir().join(format!("pumpkinessauth-{}.yml", std::process::id()));
+        let path = std::env::temp_dir().join(format!("pumpkinessauth-{}.toml", std::process::id()));
         Config::load(&path).unwrap();
         let defaults = Config::load(&path).unwrap();
         assert_eq!(defaults.timeouts.login_seconds, 60);
         assert_eq!(defaults.cooldowns.register_seconds, 2);
         assert!(!defaults.sessions.allow_operators);
         assert!(defaults.protection.empty_inventory);
+        fs::remove_file(&path).unwrap();
+        let legacy = path.with_extension("yml");
         fs::write(
-            &path,
+            &legacy,
             "password:\n  min_length: 4\nsessions:\n  reconnect_seconds: 90\n",
         )
         .unwrap();
@@ -437,40 +360,37 @@ mod tests {
         let migrated = Config::load(&path).unwrap();
         assert_eq!(migrated.password.min_length, 4);
         assert_eq!(migrated.sessions.reconnect_seconds, 90);
-        let yaml = fs::read_to_string(&path).unwrap();
-        for field in ["allow_operators: false", "failed_logins:", "protection:"] {
-            assert_eq!(yaml.matches(field).count(), 1);
+        fs::remove_file(legacy).unwrap();
+        let input = fs::read_to_string(&path).unwrap();
+        for field in ["allow_operators = false", "[failed_logins]", "[protection]"] {
+            assert_eq!(input.matches(field).count(), 1);
         }
-        assert!(yaml.contains("game_mode: adventure  # adventure, survival or off"));
-        assert!(yaml.contains("game_mode: adventure"));
-        assert!(yaml.contains("logged_in: 0"));
-        assert!(yaml.contains("login_effects:\n  action_bar: true"));
-        assert!(yaml.contains("at_spawn: true  # Wait at spawn until login"));
+        assert!(input.contains("game_mode = \"adventure\"  # adventure, survival or off"));
+        assert!(input.contains("game_mode = \"adventure\""));
+        assert!(input.contains("logged_in = 0"));
+        assert!(input.contains("[login_effects]\naction_bar = true"));
+        assert!(input.contains("at_spawn = true  # Wait at spawn until login"));
         Config::load(&path).unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), yaml);
-        for yaml in [
-            "protection: {game_mode: creative}",
-            "ip_limits: {logged_in: -1}",
-            "protection: {vision: invalid}",
-            "failed_logins: {limit: -1}",
-            "names: {min_length: 0}",
-            "names: {min_length: 18, max_length: 16}",
-            "password: {min_length: 0}",
-            "password: {min_length: 12, max_length: 8}",
-            "timeouts: {login_seconds: -1}",
-            "cooldowns: {typo: 5}",
+        assert_eq!(fs::read_to_string(&path).unwrap(), input);
+        for input in [
+            "protection = {game_mode = 'creative'}",
+            "ip_limits = {logged_in = -1}",
+            "protection = {vision = 'invalid'}",
+            "failed_logins = {limit = -1}",
+            "names = {min_length = 0}",
+            "names = {min_length = 18, max_length = 16}",
+            "password = {min_length = 0}",
+            "password = {min_length = 12, max_length = 8}",
+            "timeouts = {login_seconds = -1}",
+            "cooldowns = {typo = 5}",
         ] {
-            fs::write(&path, yaml).unwrap();
+            fs::write(&path, input).unwrap();
             assert!(Config::load(&path).is_err());
         }
-        fs::write(&path, "password: {min_length: 4, max_length: 5, require_uppercase: true, require_lowercase: true, require_digit: true, require_symbol: true}").unwrap();
+        fs::write(&path, "password = {min_length = 4, max_length = 5, require_uppercase = true, require_lowercase = true, require_digit = true, require_symbol = true}").unwrap();
         let config = Config::load(&path).unwrap();
         assert_eq!(config.cooldowns.login_seconds, 5);
-        assert!(
-            fs::read_to_string(&path)
-                .unwrap()
-                .contains("block_case_variants: true")
-        );
+        assert!(config.names.block_case_variants);
         for invalid in ["A1!", "Aa123!", "aa1!", "AA1!", "Aa!!", "Aa12"] {
             assert!(config.password.check(invalid).is_err());
         }

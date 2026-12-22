@@ -160,16 +160,29 @@ impl EventHandler<PlayerCommandPreprocessEvent> for Gate {
     async fn handle(&self, server: Server, handle: EventRef<'_, PlayerCommandPreprocessEvent>) {
         let Ok(mut event) = handle.get() else { return };
         let id = event.player.as_entity().get_id();
-        let command = event.command.trim_start().trim_start_matches('/');
-        let verb = command
-            .split_whitespace()
-            .next()
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        if !commands::recognized(&verb) && self.0.lock().unwrap().signed_in(id) {
+        let command = event
+            .command
+            .trim_start()
+            .trim_start_matches('/')
+            .trim_start();
+        let mut words = command.split_whitespace();
+        let first = words.next().unwrap_or_default();
+        let prefixed = first.eq_ignore_ascii_case("pea");
+        let verb = if prefixed {
+            words.next().unwrap_or("help")
+        } else {
+            first
+        }
+        .to_ascii_lowercase();
+        if !prefixed && !commands::recognized(&verb) && self.0.lock().unwrap().signed_in(id) {
             return;
         }
-        let command = command.to_owned();
+        let command = if prefixed {
+            command[first.len()..].trim_start()
+        } else {
+            command
+        }
+        .to_owned();
         let cancelled = event.cancelled;
         event.cancelled = true;
         event.command.clear();
@@ -178,6 +191,22 @@ impl EventHandler<PlayerCommandPreprocessEvent> for Gate {
         }
         let Ok(event) = handle.get() else { return };
         let player = &event.player;
+        if prefixed {
+            if !player.has_permission(commands::permission("pea")).await {
+                tell(player, "You don't have permission to use /pea.", true);
+                return;
+            }
+            if !commands::recognized(&verb) {
+                commands::manage(
+                    self,
+                    player,
+                    &verb,
+                    command.split_whitespace().nth(1).is_some(),
+                )
+                .await;
+                return;
+            }
+        }
         if commands::recognized(&verb) && verb.starts_with("force") {
             if self.locked(player)
                 || !player.has_permission(commands::permission(&verb)).await

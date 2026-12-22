@@ -7,10 +7,15 @@ Runs independently of PumpkinEss and needs no external account service.
 
 | Command | What happens |
 | --- | --- |
+| `/pea` or `/pea help` | List commands, including permitted admin commands once signed in. |
 | `/register <password> <confirm>` | Repeat the same new password twice to claim your name and sign in. |
 | `/login <password>` or `/l <password>` | Sign in when prompted or after logging out. |
 | `/logout` | Stay connected and return to the login prompt with a fresh deadline. |
 | `/changepassword <old> <new>` | Verify your current password and save a new one while signed in. |
+
+All commands also accept the `/pea` prefix, including `/pea login <password>`
+and `/pea l <password>`. The prefix uses `pumpkinessauth:command.pea`,
+allowed by default.
 
 By default, use a unique password with at least 10 characters, up to 100 characters,
 without whitespace. Wait five seconds after a failed password check.
@@ -56,6 +61,7 @@ Console history and external logging tools may retain typed passwords.
 
 | Command | Permission | Effect |
 | --- | --- | --- |
+| `/pea reload` | `pumpkinessauth:command.reload` | Reload config.toml without disconnecting players. |
 | `/forceregister <player> <password>` | `pumpkinessauth:command.forceregister` | Create an account without signing it in. Existing accounts are protected. |
 | `/forcelogin <player>` | `pumpkinessauth:command.forcelogin` | Sign an online player into a registered account without a password. |
 | `/forcelogout <player>` | `pumpkinessauth:command.forcelogout` | Return the player to the login prompt or revoke an offline reconnect session. |
@@ -77,7 +83,7 @@ cargo test --locked --release
 2. For a standalone offline Java server, set `online_mode = false` in the
    existing `[networking.java]` section of `pumpkin.toml`. Keep access private
    during setup. Approve `fs.write.data` when loading the plugin.
-3. Verify `Loaded pumpkinessauth (0.8.0)` and test the login gate before
+3. Verify `Loaded pumpkinessauth (0.9.0)` and test the login gate before
    allowing players in. Have trusted players claim existing names first,
    especially staff. Anyone who connects first can claim an unregistered name.
 
@@ -88,46 +94,60 @@ the plugin from loading. Pumpkin can still accept players without the plugin.
 
 ## Configure
 
-The plugin creates `plugins/data/pumpkinessauth/config.yml` on first load.
-Restart Pumpkin after editing. Omitted settings use these defaults.
+The plugin creates `plugins/data/pumpkinessauth/config.toml` on first load.
+If `config.toml` is missing at startup, the plugin imports any existing
+`config.yml` and keeps it untouched. Edit only the TOML file after migration.
+Run `/pea reload` after editing. Invalid or missing files leave the active
+configuration unchanged. Reload keeps signed-in players, current deadlines
+and pending cooldowns. Changes to waiting protections apply the next time
+players enter the login screen. Changing session settings invalidates
+outstanding reconnect tickets. Omitted settings use these defaults.
 
-```yaml
-login_effects:
-  action_bar: true
-  particles: true
-  sound: true
-ip_limits:
-  registrations: 0
-  logged_in: 0
-sessions:
-  allow_operators: false
-  reconnect_seconds: 120
-failed_logins:
-  limit: 3
-  cooldown_seconds: 60
-protection:
-  game_mode: adventure
-  at_spawn: true  # Wait at spawn until login, then return to the saved location
-  empty_inventory: true
-  invulnerable: true
-  vision: blindness
-names:
-  min_length: 3
-  max_length: 16
-  block_case_variants: true
-password:
-  min_length: 10
-  max_length: 100
-  require_uppercase: false
-  require_lowercase: false
-  require_digit: false
-  require_symbol: false
-timeouts:
-  register_seconds: 120
-  login_seconds: 60
-cooldowns:
-  register_seconds: 2
-  login_seconds: 5
+```toml
+[login_effects]
+action_bar = true
+particles = true
+sound = true
+
+[ip_limits]
+registrations = 0
+logged_in = 0
+
+[sessions]
+allow_operators = false
+reconnect_seconds = 120
+
+[failed_logins]
+limit = 3
+cooldown_seconds = 60
+
+[protection]
+game_mode = "adventure"
+at_spawn = true  # Wait at spawn until login, then return to the saved location
+empty_inventory = true
+invulnerable = true
+vision = "blindness"
+
+[names]
+min_length = 3
+max_length = 16
+block_case_variants = true
+
+[password]
+min_length = 10
+max_length = 100
+require_uppercase = false
+require_lowercase = false
+require_digit = false
+require_symbol = false
+
+[timeouts]
+register_seconds = 120
+login_seconds = 60
+
+[cooldowns]
+register_seconds = 2
+login_seconds = 5
 ```
 
 - Both IP limits default to unlimited (`0`). Use the real client IP when
@@ -156,7 +176,7 @@ cooldowns:
   the penalty and normal login cooldowns. Attempts during cooldown do not
   count. Reconnecting does not reset the count. Success, a password reset,
   a kick at the limit, or inactivity for five minutes (longer if the cooldown
-  is longer) clears it. Set `limit: 0` to disable kicks.
+  is longer) clears it. Set `limit = 0` to disable kicks.
 - Set an individual timer to `0` to disable it. Unknown fields and invalid
   values prevent loading. Check the startup log before opening the server.
 

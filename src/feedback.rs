@@ -47,10 +47,16 @@ pub fn message(text: &str, error: bool) -> TextComponent {
         }
     }
     // Only format usage strings produced by the server, never command input.
-    if let Some((prefix, usage)) = rest.split_once('/') {
+    while let Some((prefix, usage)) = rest.split_once('/') {
         out = out.add_child(plain(prefix));
         rest = &rest[prefix.len()..];
         let mut end = 1 + usage.bytes().take_while(u8::is_ascii_alphabetic).count();
+        if let Some(subcommand) = rest.strip_prefix("/pea ") {
+            end += 1 + subcommand
+                .bytes()
+                .take_while(u8::is_ascii_alphabetic)
+                .count();
+        }
         while rest[end..].starts_with(" <")
             && let Some(close) = rest[end..].find('>')
         {

@@ -61,7 +61,7 @@ pub struct State {
 
 impl State {
     pub fn load(directory: PathBuf) -> io::Result<Self> {
-        let config = Config::load(&directory.join("config.yml"))?;
+        let config = Config::load(&directory.join("config.toml"))?;
         let path = directory.join("accounts-v1.json");
         let accounts = match fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes)?,
@@ -83,6 +83,25 @@ impl State {
             reconnects: HashMap::new(),
             retries: HashMap::new(),
         })
+    }
+
+    pub fn reload(&mut self) -> io::Result<()> {
+        let path = self.path.with_file_name("config.toml");
+        // Missing settings during a manual reload should not reset a live server.
+        fs::metadata(&path)?;
+        let config = Config::load(&path)?;
+        if config.sessions.reconnect_seconds != self.config.sessions.reconnect_seconds
+            || config.sessions.allow_operators != self.config.sessions.allow_operators
+        {
+            self.reconnects.clear();
+            for session in self.sessions.values_mut() {
+                if matches!(session, Session::Restored(_)) {
+                    *session = Session::NonResumable;
+                }
+            }
+        }
+        self.config = config;
+        Ok(())
     }
 
     pub fn signed_in(&self, entity: u32) -> bool {
