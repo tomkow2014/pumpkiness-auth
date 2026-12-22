@@ -119,7 +119,7 @@ pub async fn admin(
     if let Some(player) = target {
         if gate.locked(&player) {
             gate.protect(&player).await;
-        } else if !gate.restore(&player, false).await {
+        } else if !gate.restore(server, &player, false).await {
             return Err("Player data could not be restored.".into());
         }
         tell(&player, message, false);

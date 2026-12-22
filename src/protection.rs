@@ -7,6 +7,7 @@ use pumpkin_plugin_api::{
     common::{GameMode, NbtTag, NbtTree, Position},
     events::{EventHandler, EventRef, PlayerCommandSendEvent},
     host::status_effect::{StatusEffectInstance, StatusEffectType},
+    permission::PermissionLevel,
 };
 use serde::{Deserialize, Serialize};
 
@@ -94,6 +95,10 @@ impl Gate {
     }
 
     async fn stage(&self, player: &Player, stage: Stage) {
+        // Never edit ops.json. Permission changes can trigger command publication again.
+        if stage != Stage::Disconnect && player.get_permission_level() != PermissionLevel::Zero {
+            player.set_permission_level(PermissionLevel::Zero).await;
+        }
         let config = self.0.lock().unwrap().config.protection;
         let entity = player.as_entity();
         let waiting = match config.game_mode {
@@ -228,7 +233,7 @@ impl Gate {
         }
     }
 
-    pub async fn restore(&self, player: &Player, registered: bool) -> bool {
+    pub async fn restore(&self, server: &Server, player: &Player, registered: bool) -> bool {
         let entity = player.as_entity();
         if let Some(tree) = entity.get_custom_data(NS, "mode") {
             let restored = if let Some(NbtTag::StringTag(json)) = tree.tags.get(tree.root as usize)
@@ -298,6 +303,13 @@ impl Gate {
         if entity.has_custom_data(NS, "protected") {
             entity.set_invulnerable(false);
             entity.remove_custom_data(NS, "protected");
+        }
+        // Re-read the authoritative level so a deop during login takes effect.
+        let level = server
+            .get_op_manager()
+            .get_permission_level(player.get_id());
+        if !self.locked(player) && player.get_permission_level() != level {
+            player.set_permission_level(level).await;
         }
         let effects = self.0.lock().unwrap().config.login_effects;
         effects.play(player, registered);

@@ -1,6 +1,7 @@
 mod commands;
 mod config;
 mod feedback;
+mod limits;
 use feedback::tell;
 mod protection;
 mod state;
@@ -21,7 +22,34 @@ use std::{
     time::Instant,
 };
 
+fn log_error(message: &str) {
+    #[cfg(target_arch = "wasm32")]
+    pumpkin_plugin_api::logging::log(pumpkin_plugin_api::logging::LogLevel::Error, message);
+    #[cfg(not(target_arch = "wasm32"))]
+    eprintln!("{message}");
+}
+
 struct PumpkinEssAuth;
+struct Unavailable;
+const OFFLINE: &str = "Authentication unavailable. Please contact staff.";
+
+impl EventHandler<PlayerPreLoginEvent> for Unavailable {
+    async fn handle(&self, _: Server, handle: EventRef<'_, PlayerPreLoginEvent>) {
+        if let Ok(mut event) = handle.get() {
+            event.cancelled = true;
+            event.kick_message = TextComponent::text(OFFLINE);
+            let _ = handle.set(event);
+        }
+    }
+}
+
+impl EventHandler<PlayerJoinEvent> for Unavailable {
+    async fn handle(&self, _: Server, handle: EventRef<'_, PlayerJoinEvent>) {
+        if let Ok(event) = handle.get() {
+            kick(&event.player, OFFLINE).await;
+        }
+    }
+}
 macro_rules! restricted {
     ($apply:ident) => {
         $apply!(
@@ -66,8 +94,25 @@ impl Plugin for PumpkinEssAuth {
     }
 
     async fn on_load(&self, context: Context) -> Result<(), String> {
-        let state = State::load(context.get_data_folder().into())
-            .map_err(|e| format!("Cannot load PumpkinEssAuth data: {e}"))?;
+        let state = match State::load(context.get_data_folder().into()) {
+            Ok(state) => state,
+            Err(e) => {
+                crate::log_error(&format!(
+                    "PumpkinEssAuth is refusing connections. Cannot load data: {e}"
+                ));
+                context.register_event_handler::<PlayerPreLoginEvent, _>(
+                    Unavailable,
+                    EventPriority::Highest,
+                    true,
+                );
+                context.register_event_handler::<PlayerJoinEvent, _>(
+                    Unavailable,
+                    EventPriority::Highest,
+                    true,
+                );
+                return Ok(());
+            }
+        };
         let gate = Gate(Arc::new(Mutex::new(state)));
         commands::register(&context, &gate).await?;
         macro_rules! listen {
@@ -133,7 +178,7 @@ impl EventHandler<PlayerJoinEvent> for Gate {
         );
         if self.locked(&event.player) {
             self.protect(&event.player).await;
-        } else if !self.restore(&event.player, false).await {
+        } else if !self.restore(&server, &event.player, false).await {
             return;
         }
         tell(&event.player, prompt, false);
@@ -228,13 +273,21 @@ impl EventHandler<PlayerCommandPreprocessEvent> for Gate {
             }
             return;
         }
-        let result = self.0.lock().unwrap().authenticate(
+        let action = self.0.lock().unwrap().begin(
             id,
             &player.get_name(),
             uuid::to_string(player.get_id()),
             &command,
             Instant::now(),
         );
+        let result = match action {
+            Ok(state::Action::Done(message)) => Ok(message),
+            Ok(state::Action::Verify(check)) => {
+                let checked = check.verify();
+                checked.finish(&mut self.0.lock().unwrap(), Instant::now())
+            }
+            Err(e) => Err(e),
+        };
         let penalty = self.0.lock().unwrap().kicks.remove(&id);
         if let Some(seconds) = penalty {
             kick(
@@ -249,7 +302,7 @@ impl EventHandler<PlayerCommandPreprocessEvent> for Gate {
                 if verb == "logout" {
                     self.protect(player).await;
                 } else if verb != "changepassword"
-                    && !self.restore(player, verb == "register").await
+                    && !self.restore(&server, player, verb == "register").await
                 {
                     return;
                 }

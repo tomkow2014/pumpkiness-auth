@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     io::{self, Write},
     net::IpAddr,
@@ -7,7 +7,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::config::Config;
+use crate::{
+    config::Config,
+    limits::{Budget, Lockouts},
+};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 
@@ -48,7 +51,11 @@ struct Reconnect {
 
 pub struct State {
     pub config: Config,
-    failures: HashMap<String, (u32, Instant)>,
+    locks: Lockouts,
+    budget: Budget,
+    verifying: HashSet<u32>,
+    folded_names: HashSet<String>,
+    bound_ids: HashSet<String>,
     pub kicks: HashMap<u32, u32>,
     deadlines: HashMap<u32, Instant>,
     path: PathBuf,
@@ -63,17 +70,44 @@ impl State {
     pub fn load(directory: PathBuf) -> io::Result<Self> {
         let config = Config::load(&directory.join("config.toml"))?;
         let path = directory.join("accounts-v1.json");
-        let accounts = match fs::read(&path) {
+        let marker = directory.join("accounts-v1.initialized");
+        let initialized = marker.try_exists()?;
+        let accounts: HashMap<String, Account> = match fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if initialized {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        "accounts-v1.json missing. Restore a backup before restarting.",
+                    ));
+                }
                 fs::File::create_new(&path)?.write_all(b"{}")?;
                 HashMap::new()
             }
             Err(error) => return Err(error),
         };
+        // There is no account deletion command. A populated database should
+        // never spontaneously become an empty JSON object.
+        if accounts.is_empty() {
+            if initialized && fs::read(&marker)? != b"empty" {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "accounts-v1.json unexpectedly empty. Restore a backup.",
+                ));
+            }
+            if !initialized {
+                fs::File::create_new(marker)?.write_all(b"empty")?;
+            }
+        } else if !initialized || fs::read(&marker)? != b"populated" {
+            fs::write(marker, b"populated")?;
+        }
         Ok(Self {
             config,
-            failures: HashMap::new(),
+            locks: Lockouts::load(directory.join("lockouts-v1.json"))?,
+            budget: Budget::default(),
+            verifying: HashSet::new(),
+            folded_names: accounts.keys().map(|k| k.to_lowercase()).collect(),
+            bound_ids: accounts.values().filter_map(|a| a.uuid.clone()).collect(),
             kicks: HashMap::new(),
             deadlines: HashMap::new(),
             path,
@@ -109,6 +143,7 @@ impl State {
     }
 
     pub fn leave(&mut self, entity: u32, name: &str, ip: Option<IpAddr>, now: Instant) {
+        self.verifying.remove(&entity);
         self.addresses.remove(&entity);
         self.kicks.remove(&entity);
         self.deadlines.remove(&entity);
@@ -183,6 +218,7 @@ impl State {
     }
 
     pub fn disconnect(&mut self, entity: u32) {
+        self.verifying.remove(&entity);
         self.sessions.remove(&entity);
         self.deadlines.remove(&entity);
     }
@@ -208,7 +244,9 @@ impl State {
     }
 
     pub fn has_expired(&mut self, now: Instant) -> bool {
-        self.failures.retain(|_, (_, until)| *until > now);
+        if let Err(e) = self.locks.expire(now) {
+            crate::log_error(&format!("Cannot prune authentication lockouts: {e}"));
+        }
         self.reconnects.retain(|_, ticket| ticket.expires > now);
         self.retries.retain(|_, until| *until > now);
         self.deadlines.values().any(|deadline| now >= *deadline)
@@ -238,7 +276,11 @@ impl State {
     }
 
     fn save(&mut self, old: Option<&str>, name: &str, account: Account) -> Result<(), String> {
+        if !self.path.is_file() {
+            return Err(UNAVAILABLE.into());
+        }
         let temp = self.path.with_extension("tmp");
+        let first_account = self.accounts.is_empty();
         let previous = old.and_then(|key| self.accounts.remove_entry(key));
         self.accounts.insert(name.to_owned(), account);
         let save = || -> io::Result<()> {
@@ -252,7 +294,29 @@ impl State {
             }
             return Err(UNAVAILABLE.into());
         }
+        if first_account
+            && let Err(e) = fs::write(self.path.with_extension("initialized"), b"populated")
+        {
+            crate::log_error(&format!(
+                "Account saved but database marker update failed: {e}"
+            ));
+        }
+        // Accounts only gain a UUID, and legacy renames preserve the folded name.
+        self.folded_names.insert(name.to_lowercase());
+        if let Some(id) = &self.accounts[name].uuid {
+            self.bound_ids.insert(id.clone());
+        }
         Ok(())
+    }
+
+    fn reserve(&mut self, count: usize) -> Result<(), String> {
+        self.budget
+            .reserve(
+                self.config.failed_logins.hashes_per_second,
+                count,
+                Instant::now(),
+            )
+            .map_err(str::to_owned)
     }
 
     fn throttle(&mut self, key: &str, now: Instant, seconds: u32) -> Result<(), String> {
@@ -272,7 +336,7 @@ impl State {
             return false;
         }
         let folded = name.to_lowercase();
-        self.accounts.keys().any(|key| key.to_lowercase() == folded)
+        self.folded_names.contains(&folded)
     }
 
     fn register(
@@ -289,10 +353,10 @@ impl State {
         if self.case_taken(name) {
             return Err(CASE_TAKEN.into());
         }
-        if uuid.is_some() && self.accounts.values().any(|a| a.uuid == uuid) {
+        if uuid.as_ref().is_some_and(|id| self.bound_ids.contains(id)) {
             return Err("That UUID already has an account.".into());
         }
-        self.config.password.check(password)?;
+        self.config.password.check_new(name, password)?;
         let registration_ip = match (entity, self.config.ip_limits.registrations) {
             (Some(id), limit) if limit > 0 => {
                 let ip = self
@@ -313,6 +377,7 @@ impl State {
             }
             _ => None,
         };
+        self.reserve(1)?;
         let mut account = Account {
             uuid,
             registration_ip,
@@ -326,12 +391,12 @@ impl State {
         Ok(())
     }
 
-    fn login(
+    fn finish_login(
         &mut self,
         entity: u32,
         name: &str,
         uuid: String,
-        password: Option<&str>,
+        verified: Option<&Account>,
     ) -> Result<(), String> {
         let key = self
             .lookup(name)
@@ -339,29 +404,29 @@ impl State {
             .to_owned();
         let mut account = self.accounts[&key].clone();
         if account.uuid.as_ref().is_some_and(|id| id != &uuid)
-            || (account.uuid.is_none()
-                && self
-                    .accounts
-                    .values()
-                    .any(|a| a.uuid.as_ref() == Some(&uuid)))
+            || (account.uuid.is_none() && self.bound_ids.contains(&uuid))
         {
             return Err("Account identity does not match.".into());
         }
-        if let Some(password) = password {
-            account.verify(password)?;
+        if let Some(snapshot) = verified
+            && snapshot.salt != account.salt
+        {
+            return Err("Account changed. Please retry.".into());
         }
         if !account.exact_name || account.uuid.is_none() {
             account.uuid = Some(uuid);
             account.exact_name = true;
             self.save(Some(&key), name, account)?;
         }
-        self.failures.remove(&key);
+        if let Err(e) = self.locks.clear_account(&key) {
+            crate::log_error(&format!("Cannot clear authentication lockout: {e}"));
+        }
         self.retries.remove(&key);
         self.deadlines.remove(&entity);
         self.reconnects.remove(name);
         self.sessions.insert(
             entity,
-            if password.is_some() {
+            if verified.is_some() {
                 Session::Authenticated
             } else {
                 Session::NonResumable
@@ -382,15 +447,23 @@ impl State {
             .ok_or("No account for that name.")?
             .to_owned();
         let mut account = self.accounts[&key].clone();
-        self.config.password.check(password)?;
+        self.config.password.check_new(name, password)?;
         if let Some(old) = old {
             self.throttle(&key, now, self.config.cooldowns.login_seconds)?;
+            if let Err(e) = self.reserve(2) {
+                self.retries.remove(&key);
+                return Err(e);
+            }
             account.verify(old)?;
+        } else {
+            self.reserve(1)?;
         }
         account.set_password(password)?;
         self.save(Some(&key), &key, account)?;
         self.reconnects.remove(&key);
-        self.failures.remove(&key);
+        if let Err(e) = self.locks.clear_account(&key) {
+            crate::log_error(&format!("Cannot clear authentication lockout: {e}"));
+        }
         self.retries.remove(&key);
         Ok(())
     }
@@ -420,7 +493,7 @@ impl State {
             ("forcelogin", []) => {
                 let (id, uuid) = online.ok_or("Player must be online.")?;
                 self.check_capacity(id)?;
-                self.login(id, name, uuid, None)?;
+                self.finish_login(id, name, uuid, None)?;
                 return Ok("Signed in by an administrator.");
             }
             ("forcelogout", []) => {
@@ -450,7 +523,23 @@ impl State {
         Ok(message)
     }
 
-    pub fn authenticate(
+    #[cfg(test)]
+    fn login(
+        &mut self,
+        entity: u32,
+        name: &str,
+        uuid: String,
+        password: Option<&str>,
+    ) -> Result<(), String> {
+        let account = self.accounts[self.lookup(name).unwrap()].clone();
+        if let Some(p) = password {
+            account.verify(p)?;
+        }
+        self.finish_login(entity, name, uuid, password.map(|_| &account))
+    }
+
+    #[cfg(test)]
+    fn authenticate(
         &mut self,
         entity: u32,
         name: &str,
@@ -458,6 +547,20 @@ impl State {
         command: &str,
         now: Instant,
     ) -> Result<&'static str, String> {
+        match self.begin(entity, name, uuid, command, now)? {
+            Action::Done(msg) => Ok(msg),
+            Action::Verify(check) => check.verify().finish(self, now),
+        }
+    }
+
+    pub fn begin<'a>(
+        &mut self,
+        entity: u32,
+        name: &str,
+        uuid: String,
+        command: &'a str,
+        now: Instant,
+    ) -> Result<Action<'a>, String> {
         let mut words = command.split_whitespace();
         let verb = words.next().unwrap_or_default().to_ascii_lowercase();
         let args = words.collect::<Vec<_>>();
@@ -465,13 +568,13 @@ impl State {
             return match (verb.as_str(), args.as_slice()) {
                 ("logout", []) => {
                     self.join(entity, name, now);
-                    Ok("Signed out. Use /login <password>.")
+                    Ok(Action::Done("Signed out. Use /login <password>."))
                 }
                 ("logout", _) => Err("Use /logout.".into()),
                 ("changepassword", [old, new]) => {
                     self.change(name, Some(old), new, now)?;
                     self.sessions.insert(entity, Session::NonResumable);
-                    Ok("Password changed.")
+                    Ok(Action::Done("Password changed."))
                 }
                 ("changepassword", _) => Err("Use /changepassword <old> <new>.".into()),
                 _ => Err("You are already signed in.".into()),
@@ -491,40 +594,101 @@ impl State {
                 self.register(name, Some(uuid), password, Some(entity))?;
                 self.deadlines.remove(&entity);
                 self.sessions.insert(entity, Session::Authenticated);
-                Ok("Registered and signed in.")
+                Ok(Action::Done("Registered and signed in."))
             }
             ("login" | "l", [password], Some(key)) => {
                 self.check_capacity(entity)?;
-                self.throttle(&key, now, self.config.cooldowns.login_seconds)?;
-                if let Err(error) = self.login(entity, name, uuid, Some(password)) {
-                    let limit = self.config.failed_logins.limit;
-                    if limit == 0 || error == UNAVAILABLE {
-                        return Err(error);
-                    }
-                    let seconds = self
-                        .config
-                        .failed_logins
-                        .cooldown_seconds
-                        .max(self.config.cooldowns.login_seconds);
-                    let count = self.failures.entry(key.clone()).or_insert((0, now));
-                    if count.1 <= now {
-                        count.0 = 0;
-                    }
-                    count.0 += 1;
-                    count.1 = now + Duration::from_secs(seconds.max(300).into());
-                    if count.0 >= limit {
-                        self.failures.remove(&key);
-                        self.retries
-                            .insert(key, now + Duration::from_secs(seconds.into()));
-                        self.kicks.insert(entity, seconds);
-                        return Err(error);
-                    }
-                    return Err(format!("{error} Attempts remaining: {}.", limit - count.0));
+                if self.verifying.contains(&entity) {
+                    return Err("Already checking your password.".into());
                 }
-                Ok("Signed in. Welcome back!")
+                let ip = self.addresses.get(&entity).copied();
+                self.locks.check(&key, ip, now)?;
+                self.throttle(&key, now, self.config.cooldowns.login_seconds)?;
+                if let Err(e) = self.reserve(1) {
+                    self.retries.remove(&key);
+                    return Err(e);
+                }
+                self.verifying.insert(entity);
+                Ok(Action::Verify(LoginCheck {
+                    entity,
+                    key: key.clone(),
+                    name: name.into(),
+                    uuid,
+                    ip,
+                    account: self.accounts[&key].clone(),
+                    password,
+                }))
             }
             _ => Err(self.prompt(name).into()),
         }
+    }
+}
+
+pub enum Action<'a> {
+    Done(&'static str),
+    Verify(LoginCheck<'a>),
+}
+
+pub struct LoginCheck<'a> {
+    entity: u32,
+    key: String,
+    name: String,
+    uuid: String,
+    ip: Option<IpAddr>,
+    account: Account,
+    password: &'a str,
+}
+
+pub struct Checked<'a>(LoginCheck<'a>, Result<(), String>);
+
+impl<'a> LoginCheck<'a> {
+    pub fn verify(self) -> Checked<'a> {
+        let result = self.account.verify(self.password);
+        Checked(self, result)
+    }
+}
+
+impl Checked<'_> {
+    pub fn finish(self, state: &mut State, now: Instant) -> Result<&'static str, String> {
+        let Checked(check, result) = self;
+        let LoginCheck {
+            entity,
+            key,
+            name,
+            uuid,
+            ip,
+            account,
+            ..
+        } = check;
+        if !state.verifying.remove(&entity)
+            || state.signed_in(entity)
+            || state.expired(entity, now)
+            || state.addresses.get(&entity).copied() != ip
+            || state
+                .accounts
+                .get(&key)
+                .is_none_or(|current| current.salt != account.salt)
+        {
+            return Err("Login state changed. Please retry.".into());
+        }
+        state.locks.check(&key, ip, now)?;
+        state.check_capacity(entity)?;
+        if let Err(error) = result {
+            if error == UNAVAILABLE {
+                return Err(error);
+            }
+            let config = &state.config.failed_logins;
+            let seconds = config
+                .cooldown_seconds
+                .max(state.config.cooldowns.login_seconds);
+            let (message, kick) = state.locks.failed(&key, ip, config, seconds, now, error);
+            if kick {
+                state.kicks.insert(entity, seconds);
+            }
+            return Err(message);
+        }
+        state.finish_login(entity, &name, uuid, Some(&account))?;
+        Ok("Signed in. Welcome back!")
     }
 }
 
@@ -853,11 +1017,11 @@ mod tests {
             Err("Try again in 29s.".into())
         );
         attempt(&mut state, "login longpassword", 35).unwrap();
-        assert!(state.failures.is_empty());
+        assert!(state.locks.failures.is_empty());
         state.config.failed_logins.limit = 0;
         state.disconnect(1);
         assert!(attempt(&mut state, "l wrong", 40).is_err());
-        assert!(state.failures.is_empty());
+        assert!(state.locks.failures.is_empty());
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -916,11 +1080,56 @@ mod tests {
             s.admin("forcelogin", "Steve", Some((3, "b".into())), &[], now)
                 .is_err()
         );
-        assert!(s.failures.is_empty());
+        assert!(s.locks.failures.is_empty());
         s.authenticate(1, "Alex", "a".into(), "logout", now)
             .unwrap();
         s.authenticate(3, "Steve", "b".into(), "login longpassword", now)
             .unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn policy_applies_to_admin_and_change_and_pending_logins_are_revocable() {
+        let dir = std::env::temp_dir().join(format!("pea-policy-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        fs::write(
+            dir.join("config.toml"),
+            "password = {blocked = ['custom-banned']}",
+        )
+        .unwrap();
+        let mut s = State::load(dir.clone()).unwrap();
+        let now = Instant::now();
+        for bad in ["Password123", "CUSTOM-banned", "longPlayerName"] {
+            assert!(
+                s.admin("forceregister", "LongPlayerName", None, &[bad], now)
+                    .is_err()
+            );
+        }
+        s.register("Alex", None, "longpassword", None).unwrap();
+        assert!(
+            s.change("Alex", Some("longpassword"), "Minecraft123", now)
+                .is_err()
+        );
+        assert!(
+            s.admin("forcechangepassword", "Alex", None, &["password123"], now)
+                .is_err()
+        );
+        s.join(1, "Alex", now);
+        let Action::Verify(check) = s
+            .begin(1, "Alex", "id".into(), "l longpassword", now)
+            .unwrap()
+        else {
+            panic!()
+        };
+        s.leave(1, "Alex", None, now);
+        assert!(check.verify().finish(&mut s, now).is_err());
+        assert!(!s.signed_in(1));
+        fs::remove_file(&s.path).unwrap();
+        assert!(s.register("Steve", None, "longpassword", None).is_err());
+        assert!(State::load(dir.clone()).is_err());
+        assert!(!s.path.exists());
+        fs::write(&s.path, b"{}").unwrap();
+        assert!(State::load(dir.clone()).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -54,6 +54,8 @@ def run(root):
         expect(events, "Signed out.")
         bot.command("pea l test-only-123")
         expect(events, "Signed in.")
+        bot.command("pea reload")
+        expect(events, "configuration reloaded")
 
 
 if __name__ == "__main__":

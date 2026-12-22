@@ -83,14 +83,26 @@ cargo test --locked --release
 2. For a standalone offline Java server, set `online_mode = false` in the
    existing `[networking.java]` section of `pumpkin.toml`. Keep access private
    during setup. Approve `fs.write.data` when loading the plugin.
-3. Verify `Loaded pumpkinessauth (0.9.0)` and test the login gate before
+3. Verify `Loaded pumpkinessauth (0.10.0)` and test the login gate before
    allowing players in. Have trusted players claim existing names first,
    especially staff. Anyone who connects first can claim an unregistered name.
 
 Back up `plugins/data/pumpkinessauth/accounts-v1.json` privately. It stores
 UUIDs, random 16-byte salts and scrypt hashes (N = 32768, r = 8, p = 3).
-A missing file starts an empty account database. A malformed file prevents
-the plugin from loading. Pumpkin can still accept players without the plugin.
+
+**Upgrading from 0.9.0** preserves accounts, hashes and existing passwords.
+Check that your account file is present before the first upgrade. On its first
+successful database load, 0.10 writes `accounts-v1.initialized` beside it.
+Keep the whole data folder in your backups. A missing database with a marker,
+an unexpectedly empty database previously marked populated, invalid JSON or
+invalid startup configuration puts the loaded plugin into refusal mode.
+Players are disconnected with an authentication unavailable message. Check
+the server log, restore the data or fix the configuration, then restart.
+A loaded plugin message alone does not establish that login is working.
+
+If both the marker and database disappear, this looks like a fresh install.
+Pumpkin can also accept players if the plugin itself fails to load or is removed.
+Keep the server private until you have verified login.
 
 ## Configure
 
@@ -119,6 +131,8 @@ reconnect_seconds = 120
 
 [failed_logins]
 limit = 3
+ip_limit = 10
+hashes_per_second = 6
 cooldown_seconds = 60
 
 [protection]
@@ -140,6 +154,7 @@ require_uppercase = false
 require_lowercase = false
 require_digit = false
 require_symbol = false
+blocked = []
 
 [timeouts]
 register_seconds = 120
@@ -166,21 +181,39 @@ login_seconds = 5
   variant until the original UUID signs in and the exact spelling is saved.
 - Password rules apply to registration, changes and resets. Choose lengths from 1 to
   100 characters. Whitespace is prohibited. Digits are 0–9. Symbols are
-  non-alphanumeric characters such as `!` or `#`.
+  non-alphanumeric characters such as `!` or `#`. New passwords must differ
+  from the player name and the [built-in common passwords](src/common-passwords.txt).
+  Add server-specific entries with `blocked = ["ExampleServer123"]`. All three
+  comparisons ignore capitalization. Existing passwords still work.
 - Timeouts start on join. Players who miss the deadline are disconnected.
   Failed attempts do not extend it. Successful authentication clears it.
 - Cooldowns apply per name after a failed attempt, including mismatched
   registration passwords, and survive reconnects until the timer expires.
-- Failed password checks on `/login` or `/l` count toward `failed_logins.limit`.
-  On the last attempt Pumpkin kicks the player and enforces the longer of
-  the penalty and normal login cooldowns. Attempts during cooldown do not
-  count. Reconnecting does not reset the count. Success, a password reset,
-  a kick at the limit, or inactivity for five minutes (longer if the cooldown
-  is longer) clears it. Set `limit = 0` to disable kicks.
+- Wrong passwords on `/login` and `/l` count per account (`limit`) and across
+  accounts from the same address (`ip_limit`). Set either threshold to `0` to
+  disable that counter. Requests rejected before verification do not count.
+  Counters reset after five minutes of inactivity or the configured cooldown,
+  whichever is longer. Successful login or a password reset clears the account
+  counter only. Reconnecting preserves counts. Restarting clears partial counts.
+- Reaching either threshold kicks the player and blocks password login for
+  the longer of the two login cooldowns. Active penalties survive restarts in
+  `lockouts-v1.json`, which can contain player names, IP addresses and expiry
+  times. Expired entries are pruned. Shared IPs share a penalty. Disable the
+  IP threshold when a proxy hides client addresses. Already authenticated
+  players, reconnect tickets and admin force-login are unaffected.
+- `hashes_per_second` limits new scrypt work across players and administrators
+  in a rolling second. Registration, login and admin password resets reserve
+  one slot each. Password changes reserve two for verification and replacement.
+  Use at least `2` or `0` for unlimited. Busy requests can be retried.
 - Set an individual timer to `0` to disable it. Unknown fields and invalid
   values prevent loading. Check the startup log before opening the server.
 
 ## Before authentication
+
+The plugin temporarily sets the player's permission level to zero while
+waiting and reads the current operator level from the server on successful
+authentication. It leaves the operator list intact. Explicit permission grants
+and third-party checks against the operator list are separate.
 
 Each protection setting works independently. Players wait at the surface
 above the current dimension’s spawn, with inventory, armor and offhand
@@ -229,6 +262,9 @@ in this workspace. It uses the shared Java bot and a temporary loopback
 server. It inspects saved player NBT before reconnecting, restarts the
 server and checks password and session restoration.
 
+Run `python3 -B tests/security.py` to exercise password rules, persisted
+lockouts and missing-database refusal on a disposable Java server.
+
 ## Limits
 
 - The gate runs after connection. Other plugins can act on join before login.
@@ -237,7 +273,8 @@ server and checks password and session restoration.
 - Use a protected connection. Password commands can be visible to clients,
   proxies, packet loggers and other plugins. Never reuse a Microsoft password.
 - Password hashing runs synchronously and needs about 32 MiB of working
-  memory plus plugin overhead. Throttling applies per name. There is no
-  global rate limit or self-service password recovery.
+  memory plus plugin overhead. Login verification releases the shared state
+  lock while hashing. Registration and password updates still hold it.
+  There is no self-service password recovery.
 - Tested with Java 26.4 on a disposable offline server. Bedrock and proxy
   identity forwarding remain untested.

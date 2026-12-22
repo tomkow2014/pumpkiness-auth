@@ -72,6 +72,8 @@ fn commented(input: &str) -> String {
                 ("login_effects", "particles") => "Show a burst of sparkles",
                 ("login_effects", "sound") => "Play a soft amethyst chime",
                 ("protection", "vision") => "blindness, darkness or off",
+                ("failed_logins", "ip_limit") => "Failures across accounts per address (0 = off)",
+                ("failed_logins", "hashes_per_second") => "Global scrypt budget (0 = unlimited)",
                 ("failed_logins", "limit") => "Wrong passwords before a kick (0 = off)",
                 ("failed_logins", "cooldown_seconds") => "Wait after a kick",
                 ("sessions", "allow_operators") => "Let operators skip login on reconnect",
@@ -129,6 +131,8 @@ impl Default for Protection {
 #[serde(default, deny_unknown_fields)]
 pub struct FailedLogins {
     pub limit: u32,
+    pub ip_limit: u32,
+    pub hashes_per_second: usize,
     pub cooldown_seconds: u32,
 }
 
@@ -136,6 +140,8 @@ impl Default for FailedLogins {
     fn default() -> Self {
         Self {
             limit: 3,
+            ip_limit: 10,
+            hashes_per_second: 6,
             cooldown_seconds: 60,
         }
     }
@@ -196,6 +202,7 @@ pub struct Password {
     require_lowercase: bool,
     require_digit: bool,
     require_symbol: bool,
+    blocked: Vec<String>,
 }
 
 impl Default for Password {
@@ -207,6 +214,7 @@ impl Default for Password {
             require_lowercase: false,
             require_digit: false,
             require_symbol: false,
+            blocked: Vec::new(),
         }
     }
 }
@@ -268,6 +276,12 @@ impl Config {
                 "names requires 1 <= min_length <= max_length",
             ));
         }
+        if config.failed_logins.hashes_per_second == 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "hashes_per_second must allow at least two hashes for password changes, or be 0",
+            ));
+        }
         let p = &config.password;
         let required = [
             p.require_uppercase,
@@ -298,6 +312,25 @@ impl Config {
 }
 
 impl Password {
+    pub fn check_new(&self, name: &str, password: &str) -> Result<(), String> {
+        self.check(password)?;
+        let folded = password.to_lowercase();
+        if folded == name.to_lowercase() {
+            return Err("Your password cannot be your player name.".into());
+        }
+        if include_str!("common-passwords.txt")
+            .lines()
+            .any(|word| word == folded)
+            || self
+                .blocked
+                .iter()
+                .any(|word| word.to_lowercase() == folded)
+        {
+            return Err("That password is blocked. Choose a unique password.".into());
+        }
+        Ok(())
+    }
+
     pub fn check(&self, password: &str) -> Result<(), String> {
         if !(self.min_length..=self.max_length).contains(&password.chars().count()) {
             return Err(format!(
