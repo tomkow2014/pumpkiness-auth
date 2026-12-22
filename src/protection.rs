@@ -204,6 +204,7 @@ impl Gate {
 
     pub async fn protect(&self, player: &Player) {
         self.stage(player, Stage::Locked).await;
+        self.update_bar(player, std::time::Instant::now());
         let vision = self.0.lock().unwrap().config.protection.vision;
         let effect_type = match vision {
             Vision::Blindness => StatusEffectType::Blindness,
@@ -311,8 +312,9 @@ impl Gate {
         if !self.locked(player) && player.get_permission_level() != level {
             player.set_permission_level(level).await;
         }
+        self.update_bar(player, std::time::Instant::now());
         let effects = self.0.lock().unwrap().config.login_effects;
-        effects.play(player, registered);
+        effects.play(self, player, registered);
         true
     }
 }

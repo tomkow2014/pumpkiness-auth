@@ -29,7 +29,7 @@ def run(root):
         expect(events, "player name")
         bot.command("register password123 password123")
         expect(events, "password is blocked")
-        console("forceregister Tester test-only-123")
+        console("pea forceregister Tester test-only-123")
         expect(events, "Account registered")
         bot.command("login incorrect")
         disconnected(events, "Too many failed logins")

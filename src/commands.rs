@@ -1,4 +1,4 @@
-use crate::{Gate, tell};
+use crate::Gate;
 use pumpkin_plugin_api::{
     Context, Player, Server,
     command::{
@@ -15,6 +15,12 @@ use std::time::Instant;
 const COMMANDS: &[(&str, &str, &str)] = &[
     ("login", "Sign in to your account", "password"),
     ("register", "Register a local account", "password confirm"),
+    ("unregister", "Delete your own account", "password"),
+    ("info", "Inspect an account", "player"),
+    ("stats", "Show authentication statistics", ""),
+    ("unlock", "Clear account penalties", "player"),
+    ("unlockip", "Clear address penalties", "address"),
+    ("forceunregister", "Delete an account", "player"),
     ("logout", "Sign out of your account", ""),
     ("changepassword", "Change your password", "old new"),
     (
@@ -38,7 +44,11 @@ fn help_lines() -> impl Iterator<Item = (&'static str, String)> {
     COMMANDS
         .iter()
         .map(|&(verb, description, args)| {
-            let mut usage = format!("/{verb}");
+            let mut usage = if privileged(verb) {
+                format!("/pea {verb}")
+            } else {
+                format!("/{verb}")
+            };
             for arg in args.split_whitespace() {
                 usage.push_str(&format!(" <{arg}>"));
             }
@@ -53,27 +63,38 @@ fn help_lines() -> impl Iterator<Item = (&'static str, String)> {
         ])
 }
 
-fn privileged(verb: &str) -> bool {
-    verb == "reload" || verb.starts_with("force")
+pub fn privileged(verb: &str) -> bool {
+    matches!(verb, "reload" | "info" | "stats" | "unlock" | "unlockip") || verb.starts_with("force")
 }
 
 pub async fn manage(gate: &Gate, player: &Player, verb: &str, extra: bool) {
     if !matches!(verb, "help" | "reload") || extra {
-        tell(player, "Use /pea help.", true);
+        gate.tell(player, "Use /pea help.", true);
     } else if verb == "help" {
-        tell(player, "PumpkinEssAuth", false);
+        gate.tell(player, "PumpkinEssAuth", false);
         for (name, line) in help_lines() {
+            if name == "unregister"
+                && !gate
+                    .0
+                    .lock()
+                    .unwrap()
+                    .config
+                    .administration
+                    .allow_unregister
+            {
+                continue;
+            }
             if !privileged(name)
                 || (!gate.locked(player) && player.has_permission(permission(name)).await)
             {
-                tell(player, &line, false);
+                gate.tell(player, &line, false);
             }
         }
     } else if gate.locked(player)
         || !player.has_permission(permission("reload")).await
         || gate.locked(player)
     {
-        tell(
+        gate.tell(
             player,
             "You must be signed in and have permission to do that.",
             true,
@@ -81,8 +102,8 @@ pub async fn manage(gate: &Gate, player: &Player, verb: &str, extra: bool) {
     } else {
         let result = gate.0.lock().unwrap().reload();
         match result {
-            Ok(()) => tell(player, RELOADED, false),
-            Err(e) => tell(player, &format!("Could not reload config.toml. {e}"), true),
+            Ok(()) => gate.tell(player, RELOADED, false),
+            Err(e) => gate.tell(player, &format!("Could not reload config.toml. {e}"), true),
         }
     }
 }
@@ -98,12 +119,26 @@ pub fn permission(verb: &str) -> String {
 pub async fn admin(
     gate: &Gate,
     server: &Server,
+    actor: Option<u32>,
     verb: &str,
     input: &str,
 ) -> Result<String, String> {
+    let now = Instant::now();
+    if verb == "stats" {
+        if !input.trim().is_empty() {
+            return Err("Use /pea stats.".into());
+        }
+        return Ok(gate.0.lock().unwrap().stats(now));
+    }
     let mut words = input.split_whitespace();
     let name = words.next().ok_or("Specify the exact player name.")?;
     let args = words.collect::<Vec<_>>();
+    if matches!(verb, "unlock" | "unlockip" | "info") && !args.is_empty() {
+        return Err("Specify one account or address.".into());
+    }
+    if matches!(verb, "unlock" | "unlockip") {
+        return gate.0.lock().unwrap().unlock(name, verb == "unlockip");
+    }
     let target = server
         .get_all_players()
         .into_iter()
@@ -111,6 +146,24 @@ pub async fn admin(
     let online = target
         .as_ref()
         .map(|p| (p.as_entity().get_id(), uuid::to_string(p.get_id())));
+    if verb == "info" {
+        return gate.0.lock().unwrap().info(name, online.map(|v| v.0), now);
+    }
+    if verb == "forceunregister" {
+        if !matches!(args.as_slice(), [] | ["confirm"]) {
+            return Err("Use /pea forceunregister <player> [confirm].".into());
+        }
+        return unregister(
+            gate,
+            server,
+            actor,
+            name,
+            target.as_ref(),
+            true,
+            args.first().copied().unwrap_or(""),
+        )
+        .await;
+    }
     let message = gate
         .0
         .lock()
@@ -122,9 +175,52 @@ pub async fn admin(
         } else if !gate.restore(server, &player, false).await {
             return Err("Player data could not be restored.".into());
         }
-        tell(&player, message, false);
+        gate.tell(&player, message, false);
     }
     Ok(format!("{name}: {message}"))
+}
+
+pub async fn unregister(
+    gate: &Gate,
+    server: &Server,
+    actor: Option<u32>,
+    name: &str,
+    target: Option<&Player>,
+    forced: bool,
+    input: &str,
+) -> Result<String, String> {
+    let ops = server.get_op_manager().list_ops();
+    let id = target.map(|p| p.as_entity().get_id());
+    let live_uuid = target.map(|p| uuid::to_string(p.get_id()));
+    {
+        let mut state = gate.0.lock().unwrap();
+        let bound = state.account_uuid(name);
+        if ops.iter().any(|op| {
+            let uuid = uuid::to_string(op.uuid);
+            op.name.eq_ignore_ascii_case(name)
+                || bound == Some(uuid.as_str())
+                || live_uuid.as_deref() == Some(uuid.as_str())
+        }) {
+            return Err("Remove operator status before deleting this account.".into());
+        }
+        if !state.unregister(actor, name, forced, input, Instant::now())? {
+            let command = if forced {
+                format!("/pea forceunregister {name} confirm")
+            } else {
+                "/unregister confirm".into()
+            };
+            return Ok(format!(
+                "Anyone could claim {name} and access their player data. Confirm within 30s with {command}."
+            ));
+        }
+        if let Some(id) = id {
+            state.disconnect(id);
+        }
+    }
+    if let Some(player) = target {
+        crate::kick(player, "Account deleted. Your name is now available.").await;
+    }
+    Ok(format!("{name}: Account deleted."))
 }
 
 // Player commands are consumed before dispatch and logging. Never allow a
@@ -163,17 +259,23 @@ impl CommandHandler for Handler {
                 }
             };
         }
-        if !sender.is_console() || !self.verb.starts_with("force") {
+        if !sender.is_console() || !privileged(self.verb) {
             sender.send_system_message(TextComponent::text("Use this command directly in game."));
             return Ok(0);
         }
-        let input = match args.get_value(self.argument) {
-            Arg::Simple(text) | Arg::Msg(text) => text,
-            _ => String::new(),
+        let input = if self.argument.is_empty() {
+            String::new()
+        } else {
+            match args.get_value(self.argument) {
+                Arg::Simple(text) | Arg::Msg(text) => text,
+                _ => String::new(),
+            }
         };
-        match admin(&self.gate, &server, self.verb, &input).await {
+        match admin(&self.gate, &server, None, self.verb, &input).await {
             Ok(message) => {
-                sender.send_system_message(crate::feedback::message(&message, false));
+                for line in message.lines() {
+                    sender.send_system_message(crate::feedback::message(line, false));
+                }
                 Ok(1)
             }
             Err(message) => {
@@ -227,6 +329,9 @@ pub async fn register(context: &Context, gate: &Gate) -> Result<(), String> {
             } else {
                 node.then(greedy())
             });
+        }
+        if privileged(name) {
+            continue;
         }
         let command = Command::new(&names, description);
         let command = if argument.is_empty() {

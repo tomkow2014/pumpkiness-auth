@@ -23,6 +23,9 @@ fn gray(text: &str) -> TextComponent {
 }
 
 pub fn message(text: &str, error: bool) -> TextComponent {
+    if !error && matches!(text, "Since startup" | "PumpkinEssAuth") {
+        return accent(text, GOLD);
+    }
     let plain = |s: &str| {
         if error { accent(s, RED) } else { gray(s) }
     };
@@ -36,6 +39,9 @@ pub fn message(text: &str, error: bool) -> TextComponent {
             "Registered and signed in",
             "Signed in",
             "Password changed",
+            "Account deleted",
+            "Account unlocked",
+            "Address unlocked",
             "Account registered",
             "Password reset",
             "Welcome back",
@@ -72,21 +78,46 @@ pub fn message(text: &str, error: bool) -> TextComponent {
     }
 }
 
-pub fn tell(player: &Player, text: &str, error: bool) {
-    player.send_system_message(message(text, error), false);
+impl crate::Gate {
+    pub fn translate(&self, player: &Player, key: &str, default: &str) -> String {
+        let locale = player.get_locale();
+        self.0
+            .lock()
+            .unwrap()
+            .config
+            .translated(&locale, key, default)
+    }
+
+    pub fn tell(&self, player: &Player, text: &str, error: bool) {
+        for line in text.lines() {
+            let key = match line {
+                crate::state::LOGIN => "login_prompt",
+                crate::state::REGISTER => "register_prompt",
+                "Registered and signed in." => "registered",
+                "Signed in. Welcome back!" => "signed_in",
+                "Welcome back! Your session was restored." => "restored",
+                "Signed out. Use /login <password>." => "signed_out",
+                "Password changed." => "password_changed",
+                "You must be signed in and have permission to do that." => "no_permission",
+                _ => line,
+            };
+            let translated = self.translate(player, key, line);
+            player.send_system_message(message(&translated, error), false);
+        }
+    }
 }
 
 impl LoginEffects {
-    pub fn play(self, player: &Player, registered: bool) {
+    pub fn play(self, gate: &crate::Gate, player: &Player, registered: bool) {
         // Keep effects private and let the client fade them without delaying play.
         if self.action_bar {
             let greeting = if registered {
-                "Welcome, "
+                gate.translate(player, "welcome", "Welcome, ")
             } else {
-                "Welcome back, "
+                gate.translate(player, "welcome_back", "Welcome back, ")
             };
             player.show_actionbar(
-                gray(greeting)
+                gray(&greeting)
                     .add_child(accent(&player.get_name(), GOLD))
                     .add_child(gray("!")),
             );
@@ -108,6 +139,48 @@ impl LoginEffects {
                 0.45,
                 1.15,
             );
+        }
+    }
+}
+
+impl crate::Gate {
+    pub fn update_bar(&self, player: &Player, now: std::time::Instant) {
+        let entity = player.as_entity().get_id();
+
+        let update = {
+            let mut state = self.0.lock().unwrap();
+            if let Some((login, seconds, health)) = state.countdown(entity, now) {
+                Some((state.bars.insert(entity), login, seconds, health))
+            } else if state.bars.remove(&entity) {
+                None
+            } else {
+                return;
+            }
+        };
+        let id = pumpkin_plugin_api::uuid::parse("8b622a5f-ce30-4b51-9db3-bd63bea4a681").unwrap();
+        if let Some((new, login, seconds, health)) = update {
+            let (key, default) = if login {
+                ("login_bar", "Sign in • {seconds}s")
+            } else {
+                ("register_bar", "Register • {seconds}s")
+            };
+            let title = self
+                .translate(player, key, default)
+                .replace("{seconds}", &seconds.to_string());
+            player.send_bossbar_raw(
+                id,
+                if new { 0 } else { 3 },
+                Some(accent(&title, GOLD)),
+                health,
+                1,
+                0,
+                0,
+            );
+            if !new {
+                player.send_bossbar_raw(id, 2, None, health, 1, 0, 0);
+            }
+        } else {
+            player.send_bossbar_raw(id, 1, None, 0., 1, 0, 0);
         }
     }
 }

@@ -1,3 +1,5 @@
+mod administration;
+use administration::{Activity, Confirmation};
 use std::{
     collections::{HashMap, HashSet},
     fs,
@@ -14,13 +16,19 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 
-const REGISTER: &str = "Register with /register <password> <confirm>. Use a unique password.";
-const LOGIN: &str = "Sign in with /login <password>.";
+pub const REGISTER: &str = "Register with /register <password> <confirm>. Use a unique password.";
+pub const LOGIN: &str = "Sign in with /login <password>.";
 const CASE_TAKEN: &str = "That name is registered with different capitalization.";
 const UNAVAILABLE: &str = "Authentication unavailable. Please contact staff.";
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Account {
+    #[serde(default)]
+    registered: Option<String>,
+    #[serde(default)]
+    last_login: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_ip: Option<IpAddr>,
     uuid: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     registration_ip: Option<IpAddr>,
@@ -50,6 +58,10 @@ struct Reconnect {
 }
 
 pub struct State {
+    activity: Activity,
+    confirmations: HashMap<Option<u32>, Confirmation>,
+    waiting: HashMap<u32, (bool, u32)>,
+    pub bars: HashSet<u32>,
     pub config: Config,
     locks: Lockouts,
     budget: Budget,
@@ -86,8 +98,7 @@ impl State {
             }
             Err(error) => return Err(error),
         };
-        // There is no account deletion command. A populated database should
-        // never spontaneously become an empty JSON object.
+        // Only a deliberate last-account deletion may reset the marker.
         if accounts.is_empty() {
             if initialized && fs::read(&marker)? != b"empty" {
                 return Err(io::Error::new(
@@ -102,6 +113,10 @@ impl State {
             fs::write(marker, b"populated")?;
         }
         Ok(Self {
+            activity: Activity::default(),
+            confirmations: HashMap::new(),
+            waiting: HashMap::new(),
+            bars: HashSet::new(),
             config,
             locks: Lockouts::load(directory.join("lockouts-v1.json"))?,
             budget: Budget::default(),
@@ -134,6 +149,7 @@ impl State {
                 }
             }
         }
+        self.confirmations.clear();
         self.config = config;
         Ok(())
     }
@@ -143,7 +159,10 @@ impl State {
     }
 
     pub fn leave(&mut self, entity: u32, name: &str, ip: Option<IpAddr>, now: Instant) {
+        self.confirmations.remove(&Some(entity));
+        self.waiting.remove(&entity);
         self.verifying.remove(&entity);
+        self.bars.remove(&entity);
         self.addresses.remove(&entity);
         self.kicks.remove(&entity);
         self.deadlines.remove(&entity);
@@ -209,6 +228,8 @@ impl State {
             if let Err(message) = self.check_capacity(entity) {
                 return message;
             }
+            self.activity.restored += 1;
+            self.waiting.remove(&entity);
             self.deadlines.remove(&entity);
             self.sessions
                 .insert(entity, Session::Restored(ticket.expires));
@@ -218,6 +239,8 @@ impl State {
     }
 
     pub fn disconnect(&mut self, entity: u32) {
+        self.confirmations.remove(&Some(entity));
+        self.waiting.remove(&entity);
         self.verifying.remove(&entity);
         self.sessions.remove(&entity);
         self.deadlines.remove(&entity);
@@ -230,6 +253,8 @@ impl State {
         } else {
             self.config.timeouts.register_seconds
         };
+        self.waiting
+            .insert(entity, (self.lookup(name).is_some(), seconds));
         if seconds > 0 {
             self.deadlines
                 .insert(entity, now + Duration::from_secs(seconds.into()));
@@ -243,10 +268,14 @@ impl State {
             .is_some_and(|deadline| now >= *deadline)
     }
 
+    pub fn has_deadlines(&self) -> bool {
+        !self.deadlines.is_empty()
+    }
     pub fn has_expired(&mut self, now: Instant) -> bool {
         if let Err(e) = self.locks.expire(now) {
             crate::log_error(&format!("Cannot prune authentication lockouts: {e}"));
         }
+        self.confirmations.retain(|_, c| c.until > now);
         self.reconnects.retain(|_, ticket| ticket.expires > now);
         self.retries.retain(|_, until| *until > now);
         self.deadlines.values().any(|deadline| now >= *deadline)
@@ -375,10 +404,16 @@ impl State {
                 }
                 Some(ip)
             }
+            (Some(id), _) if self.config.administration.show_ips => {
+                self.addresses.get(&id).copied()
+            }
             _ => None,
         };
         self.reserve(1)?;
         let mut account = Account {
+            registered: Some(administration::timestamp()),
+            last_login: None,
+            last_ip: None,
             uuid,
             registration_ip,
             exact_name: true,
@@ -387,6 +422,7 @@ impl State {
         };
         account.set_password(password)?;
         self.save(None, name, account)?;
+        self.activity.registrations += 1;
         self.retries.remove(name);
         Ok(())
     }
@@ -396,7 +432,7 @@ impl State {
         entity: u32,
         name: &str,
         uuid: String,
-        verified: Option<&Account>,
+        verified: Option<[u8; 16]>,
     ) -> Result<(), String> {
         let key = self
             .lookup(name)
@@ -409,11 +445,19 @@ impl State {
             return Err("Account identity does not match.".into());
         }
         if let Some(snapshot) = verified
-            && snapshot.salt != account.salt
+            && snapshot != account.salt
         {
             return Err("Account changed. Please retry.".into());
         }
-        if !account.exact_name || account.uuid.is_none() {
+        if verified.is_some() {
+            account.last_login = Some(administration::timestamp());
+            account.last_ip = self
+                .addresses
+                .get(&entity)
+                .copied()
+                .filter(|_| self.config.administration.show_ips);
+        }
+        if !account.exact_name || account.uuid.is_none() || verified.is_some() {
             account.uuid = Some(uuid);
             account.exact_name = true;
             self.save(Some(&key), name, account)?;
@@ -422,6 +466,10 @@ impl State {
             crate::log_error(&format!("Cannot clear authentication lockout: {e}"));
         }
         self.retries.remove(&key);
+        if verified.is_some() {
+            self.activity.logins += 1;
+        }
+        self.waiting.remove(&entity);
         self.deadlines.remove(&entity);
         self.reconnects.remove(name);
         self.sessions.insert(
@@ -508,7 +556,7 @@ impl State {
             }
             _ => {
                 return Err(format!(
-                    "Use /{verb} <player> {}",
+                    "Use /pea {verb} <player> {}",
                     if matches!(verb, "forceregister" | "forcechangepassword") {
                         "<password>"
                     } else {
@@ -535,7 +583,7 @@ impl State {
         if let Some(p) = password {
             account.verify(p)?;
         }
-        self.finish_login(entity, name, uuid, password.map(|_| &account))
+        self.finish_login(entity, name, uuid, password.map(|_| account.salt))
     }
 
     #[cfg(test)]
@@ -592,6 +640,7 @@ impl State {
                     return Err("Passwords do not match.".into());
                 }
                 self.register(name, Some(uuid), password, Some(entity))?;
+                self.waiting.remove(&entity);
                 self.deadlines.remove(&entity);
                 self.sessions.insert(entity, Session::Authenticated);
                 Ok(Action::Done("Registered and signed in."))
@@ -615,7 +664,8 @@ impl State {
                     name: name.into(),
                     uuid,
                     ip,
-                    account: self.accounts[&key].clone(),
+                    salt: self.accounts[&key].salt,
+                    hash: self.accounts[&key].hash,
                     password,
                 }))
             }
@@ -635,7 +685,8 @@ pub struct LoginCheck<'a> {
     name: String,
     uuid: String,
     ip: Option<IpAddr>,
-    account: Account,
+    salt: [u8; 16],
+    hash: [u8; 32],
     password: &'a str,
 }
 
@@ -643,7 +694,7 @@ pub struct Checked<'a>(LoginCheck<'a>, Result<(), String>);
 
 impl<'a> LoginCheck<'a> {
     pub fn verify(self) -> Checked<'a> {
-        let result = self.account.verify(self.password);
+        let result = verify_password(self.password, &self.salt, &self.hash);
         Checked(self, result)
     }
 }
@@ -657,7 +708,7 @@ impl Checked<'_> {
             name,
             uuid,
             ip,
-            account,
+            salt,
             ..
         } = check;
         if !state.verifying.remove(&entity)
@@ -667,7 +718,7 @@ impl Checked<'_> {
             || state
                 .accounts
                 .get(&key)
-                .is_none_or(|current| current.salt != account.salt)
+                .is_none_or(|current| current.salt != salt)
         {
             return Err("Login state changed. Please retry.".into());
         }
@@ -677,6 +728,7 @@ impl Checked<'_> {
             if error == UNAVAILABLE {
                 return Err(error);
             }
+            state.activity.failed += 1;
             let config = &state.config.failed_logins;
             let seconds = config
                 .cooldown_seconds
@@ -687,7 +739,7 @@ impl Checked<'_> {
             }
             return Err(message);
         }
-        state.finish_login(entity, &name, uuid, Some(&account))?;
+        state.finish_login(entity, &name, uuid, Some(salt))?;
         Ok("Signed in. Welcome back!")
     }
 }
@@ -700,11 +752,15 @@ impl Account {
     }
 
     fn verify(&self, password: &str) -> Result<(), String> {
-        if !bool::from(derive(password, &self.salt)?.ct_eq(&self.hash)) {
-            return Err("Login failed. Check your name and password.".into());
-        }
-        Ok(())
+        verify_password(password, &self.salt, &self.hash)
     }
+}
+
+fn verify_password(password: &str, salt: &[u8; 16], hash: &[u8; 32]) -> Result<(), String> {
+    if !bool::from(derive(password, salt)?.ct_eq(hash)) {
+        return Err("Login failed. Check your name and password.".into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

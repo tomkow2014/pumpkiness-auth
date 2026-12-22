@@ -96,7 +96,41 @@ impl Lockouts {
     }
 
     pub fn clear_account(&mut self, name: &str) -> io::Result<()> {
+        self.clear(format!("name:{name}"))
+    }
+
+    pub fn clear_ip(&mut self, ip: IpAddr) -> io::Result<()> {
+        self.clear(format!("ip:{}", ip.to_canonical()))
+    }
+
+    pub fn counts(&self, now: Instant) -> (usize, usize) {
+        let mut counts = (0, 0);
+        for (key, end) in &self.active {
+            if *end > now {
+                if key.starts_with("name:") {
+                    counts.0 += 1;
+                } else {
+                    counts.1 += 1;
+                }
+            }
+        }
+        counts
+    }
+
+    pub fn status(&self, name: &str, now: Instant) -> (u32, u64) {
         let key = format!("name:{name}");
+        let failures = self
+            .failures
+            .get(&key)
+            .filter(|(_, end)| *end > now)
+            .map_or(0, |v| v.0);
+        let seconds = self.active.get(&key).map_or(0, |end| {
+            end.saturating_duration_since(now).as_secs_f64().ceil() as u64
+        });
+        (failures, seconds)
+    }
+
+    fn clear(&mut self, key: String) -> io::Result<()> {
         self.failures.remove(&key);
         if self.active.remove(&key).is_some() {
             self.save(Instant::now())?;

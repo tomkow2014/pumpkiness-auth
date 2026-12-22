@@ -4,6 +4,9 @@ use std::{fs, io, path::Path};
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    pub administration: Administration,
+    pub messages: std::collections::BTreeMap<String, String>,
+    pub languages: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
     pub ip_limits: IpLimits,
     pub protection: Protection,
     pub login_effects: LoginEffects,
@@ -13,6 +16,29 @@ pub struct Config {
     pub password: Password,
     pub timeouts: Timeouts,
     pub cooldowns: Cooldowns,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Administration {
+    pub show_ips: bool,
+    pub allow_unregister: bool,
+}
+
+impl Config {
+    pub fn translated(&self, locale: &str, key: &str, fallback: &str) -> String {
+        let locale = locale.to_ascii_lowercase().replace('-', "_");
+        let language = locale.split('_').next().unwrap_or_default();
+        [
+            self.languages.get(&locale),
+            self.languages.get(language),
+            Some(&self.messages),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(|map| map.get(key))
+        .map_or_else(|| fallback.into(), Clone::clone)
+    }
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -82,6 +108,13 @@ fn commented(input: &str) -> String {
                 }
                 ("password", "block_common_passwords") => "Reject passwords on the built-in list",
                 ("names", "block_case_variants") => "Treat Steve and steve as the same name",
+                ("administration", "show_ips") => {
+                    "Record last login IP and show addresses in /pea info"
+                }
+                ("administration", "allow_unregister") => {
+                    "Allow players to release their account name"
+                }
+                ("timeouts", "boss_bar") => "Show remaining login or registration time",
                 ("timeouts", "register_seconds") => "Time to register before a kick (0 = off)",
                 ("timeouts", "login_seconds") => "Time to log in before a kick (0 = off)",
                 ("cooldowns", "register_seconds") => "Wait between registration attempts",
@@ -226,6 +259,7 @@ impl Default for Password {
 #[serde(default, deny_unknown_fields)]
 pub struct Timeouts {
     pub register_seconds: u32,
+    pub boss_bar: bool,
     pub login_seconds: u32,
 }
 
@@ -233,6 +267,7 @@ impl Default for Timeouts {
     fn default() -> Self {
         Self {
             register_seconds: 120,
+            boss_bar: true,
             login_seconds: 60,
         }
     }

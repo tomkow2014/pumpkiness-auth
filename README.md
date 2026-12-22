@@ -12,8 +12,9 @@ Runs independently of PumpkinEss and needs no external account service.
 | `/login <password>` or `/l <password>` | Sign in when prompted or after logging out. |
 | `/logout` | Stay connected and return to the login prompt with a fresh deadline. |
 | `/changepassword <old> <new>` | Verify your current password and save a new one while signed in. |
+| `/unregister <password>` | If enabled, request account deletion. Confirm with `/unregister confirm` within 30 seconds. |
 
-All commands also accept the `/pea` prefix, including `/pea login <password>`
+Player commands also accept the `/pea` prefix, including `/pea login <password>`
 and `/pea l <password>`. The prefix uses `pumpkinessauth:command.pea`,
 allowed by default.
 
@@ -55,21 +56,51 @@ proxy hides the original client IP.
 
 ## Administration
 
+All administrator commands require the `/pea` prefix in game and `pea` in
+the console. Update any scripts that used the old top-level force commands.
 Use the server console or a signed-in player with the corresponding permission.
 Each command defaults to operator level 4. Use the exact player name.
 Console history and external logging tools may retain typed passwords.
 
 | Command | Permission | Effect |
 | --- | --- | --- |
+| `/pea info <player>` | `pumpkinessauth:command.info` | Show account metadata, state, penalties, reconnect time and names sharing a recorded registration IP. |
+| `/pea stats` | `pumpkinessauth:command.stats` | Show current accounts, players, reconnect tickets, lockouts and activity since startup. |
+| `/pea unlock <player>` | `pumpkinessauth:command.unlock` | Clear account failures, lockout and retry timer. The player still needs a password. |
+| `/pea unlockip <address>` | `pumpkinessauth:command.unlockip` | Clear only the IPv4 or IPv6 address's failures and lockout. |
+| `/pea forceunregister <player>` | `pumpkinessauth:command.forceunregister` | Request account deletion. Repeat with `confirm` appended within 30 seconds. |
 | `/pea reload` | `pumpkinessauth:command.reload` | Reload config.toml without disconnecting players. |
-| `/forceregister <player> <password>` | `pumpkinessauth:command.forceregister` | Create an account without signing it in. Existing accounts are protected. |
-| `/forcelogin <player>` | `pumpkinessauth:command.forcelogin` | Sign an online player into a registered account without a password. |
-| `/forcelogout <player>` | `pumpkinessauth:command.forcelogout` | Return the player to the login prompt or revoke an offline reconnect session. |
-| `/forcechangepassword <player> <new>` | `pumpkinessauth:command.forcechangepassword` | Reset the password and sign the player out if online. |
+| `/pea forceregister <player> <password>` | `pumpkinessauth:command.forceregister` | Create an account without signing it in. Existing accounts are protected. |
+| `/pea forcelogin <player>` | `pumpkinessauth:command.forcelogin` | Sign an online player into a registered account without a password. |
+| `/pea forcelogout <player>` | `pumpkinessauth:command.forcelogout` | Return the player to the login prompt or revoke an offline reconnect session. |
+| `/pea forcechangepassword <player> <new>` | `pumpkinessauth:command.forcechangepassword` | Reset the password and sign the player out if online. |
 
 Registration and resets also work offline. An account created offline binds
 to the UUID on its first successful login, including a forced login. Verify
-the player's identity before using `/forcelogin`.
+the player's identity before using `/pea forcelogin`.
+
+### Account privacy and deletion
+
+`/pea info` hides addresses from both players and console by default.
+`administration.show_ips = true` enables address display and records IPs on
+new online registrations and successful password logins. Disabling it hides
+saved addresses. Registration limits can independently record registration
+addresses. Shared names are based only on recorded registration addresses.
+A shared address can represent a household or proxy. Missing historical data
+appears as unknown. Times use UTC. Forced logins and reconnects do not
+update the last password login.
+
+Self-service deletion requires `administration.allow_unregister = true`,
+the `pumpkinessauth:command.unregister` permission (allowed by default),
+a signed-in account and the current password. Both deletion flows refuse
+operator accounts. Confirmation belongs to the initiating player connection
+or console. Disconnecting, logging out, changing the password or reloading
+the configuration invalidates the request.
+
+**Deleting an account releases the name.** It revokes reconnect access,
+disconnects the player and frees the registration slot. Minecraft data,
+permissions, inventories and balances remain. Anyone claiming that offline
+identity may inherit them. Use `/pea forcechangepassword` for account recovery.
 
 ## Build and install
 
@@ -83,7 +114,7 @@ cargo test --locked --release
 2. For a standalone offline Java server, set `online_mode = false` in the
    existing `[networking.java]` section of `pumpkin.toml`. Keep access private
    during setup. Approve `fs.write.data` when loading the plugin.
-3. Verify `Loaded pumpkinessauth (0.10.1)` and test the login gate before
+3. Verify `Loaded pumpkinessauth (0.11.0)` and test the login gate before
    allowing players in. Have trusted players claim existing names first,
    especially staff. Anyone who connects first can claim an unregistered name.
 
@@ -116,6 +147,10 @@ players enter the login screen. Changing session settings invalidates
 outstanding reconnect tickets. Omitted settings use these defaults.
 
 ```toml
+[administration]
+show_ips = false
+allow_unregister = false
+
 [login_effects]
 action_bar = true
 particles = true
@@ -158,6 +193,7 @@ block_common_passwords = true
 blocked = []
 
 [timeouts]
+boss_bar = true
 register_seconds = 120
 login_seconds = 60
 
@@ -171,8 +207,8 @@ login_seconds = 5
   address share the limits.
 - `registrations` counts accounts created from each IP. When enabled, new
   accounts store their registration IP in the account database. Accounts
-  created while disabled, before upgrading or by offline `/forceregister`
-  have no recorded address and do not count. Online forced registration counts.
+  with neither registration limits nor IP recording enabled, or by offline
+  `/pea forceregister`, have no recorded address and do not count. Online forced registration counts.
 - `logged_in` counts simultaneous authenticated players, including restored
   sessions and forced logins. Logout and disconnect free a slot immediately.
 - Name limits apply to new registrations, including administrator registrations.
@@ -210,6 +246,39 @@ login_seconds = 5
   Use at least `2` or `0` for unlimited. Busy requests can be retried.
 - Set an individual timer to `0` to disable it. Unknown fields and invalid
   values prevent loading. Check the startup log before opening the server.
+
+### Countdown and messages
+
+Set `timeouts.boss_bar = false` to hide the countdown. A zero timeout also
+hides it. The bar clears on successful authentication. Edit or add the
+following tables in `config.toml`, then run `/pea reload`. English is built in.
+The plugin checks the client locale, then its language, then `[messages]`.
+Use lowercase locale names with underscores. The example shows the available
+named overrides and a single regional customization.
+
+```toml
+[messages]
+login_prompt = "Sign in with /login <password>."
+register_prompt = "Register with /register <password> <confirm>. Use a unique password."
+registered = "Registered and signed in."
+signed_in = "Signed in. Welcome back!"
+signed_out = "Signed out. Use /login <password>."
+restored = "Welcome back! Your session was restored."
+password_changed = "Password changed."
+no_permission = "You must be signed in and have permission to do that."
+timeout = "Authentication timed out. Please reconnect."
+login_bar = "Sign in • {seconds}s"
+register_bar = "Register • {seconds}s"
+welcome = "Welcome, "
+welcome_back = "Welcome back, "
+
+[languages.en_gb]
+register_prompt = "Create your account with /register <password> <confirm>."
+```
+
+Greeting prefixes are followed by the player name and an exclamation mark.
+Other fixed player chat lines can be overridden by quoting their exact English
+text as a key. The console uses English.
 
 ## Before authentication
 
@@ -267,6 +336,9 @@ server and checks password and session restoration.
 
 Run `python3 -B tests/security.py` to exercise password rules, persisted
 lockouts and missing-database refusal on a disposable Java server.
+
+Run `python3 -B tests/administration.py` for countdown packets, locale selection,
+admin commands, deletion and restart. `tests/pea.py` checks permissions and aliases.
 
 ## Limits
 

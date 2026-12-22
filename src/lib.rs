@@ -2,7 +2,7 @@ mod commands;
 mod config;
 mod feedback;
 mod limits;
-use feedback::tell;
+
 mod protection;
 mod state;
 
@@ -181,7 +181,7 @@ impl EventHandler<PlayerJoinEvent> for Gate {
         } else if !self.restore(&server, &event.player, false).await {
             return;
         }
-        tell(&event.player, prompt, false);
+        self.tell(&event.player, prompt, false);
     }
 }
 
@@ -219,7 +219,10 @@ impl EventHandler<PlayerCommandPreprocessEvent> for Gate {
             first
         }
         .to_ascii_lowercase();
-        if !prefixed && !commands::recognized(&verb) && self.0.lock().unwrap().signed_in(id) {
+        if !prefixed
+            && (!commands::recognized(&verb) || commands::privileged(&verb))
+            && self.0.lock().unwrap().signed_in(id)
+        {
             return;
         }
         let command = if prefixed {
@@ -238,7 +241,7 @@ impl EventHandler<PlayerCommandPreprocessEvent> for Gate {
         let player = &event.player;
         if prefixed {
             if !player.has_permission(commands::permission("pea")).await {
-                tell(player, "You don't have permission to use /pea.", true);
+                self.tell(player, "You don't have permission to use /pea.", true);
                 return;
             }
             if !commands::recognized(&verb) {
@@ -252,12 +255,47 @@ impl EventHandler<PlayerCommandPreprocessEvent> for Gate {
                 return;
             }
         }
-        if commands::recognized(&verb) && verb.starts_with("force") {
+        if verb == "unregister" {
+            if self.locked(player)
+                || !player
+                    .has_permission(commands::permission("unregister"))
+                    .await
+            {
+                self.tell(
+                    player,
+                    "You must be signed in and have permission to do that.",
+                    true,
+                );
+                return;
+            }
+            let mut args = command.split_whitespace().skip(1);
+            let Some(input) = args.next().filter(|_| args.next().is_none()) else {
+                self.tell(player, "Use /unregister <password>.", true);
+                return;
+            };
+            match commands::unregister(
+                self,
+                &server,
+                Some(id),
+                &player.get_name(),
+                Some(player),
+                false,
+                input,
+            )
+            .await
+            {
+                Ok(message) if !self.locked(player) => self.tell(player, &message, false),
+                Err(message) => self.tell(player, &message, true),
+                _ => {}
+            }
+            return;
+        }
+        if prefixed && commands::recognized(&verb) && commands::privileged(&verb) {
             if self.locked(player)
                 || !player.has_permission(commands::permission(&verb)).await
                 || self.locked(player)
             {
-                tell(
+                self.tell(
                     player,
                     "You must be signed in and have permission to do that.",
                     true,
@@ -267,9 +305,9 @@ impl EventHandler<PlayerCommandPreprocessEvent> for Gate {
             let input = command
                 .split_once(char::is_whitespace)
                 .map_or("", |(_, rest)| rest);
-            match commands::admin(self, &server, &verb, input).await {
-                Ok(message) => tell(player, &message, false),
-                Err(message) => tell(player, &message, true),
+            match commands::admin(self, &server, Some(id), &verb, input).await {
+                Ok(message) => self.tell(player, &message, false),
+                Err(message) => self.tell(player, &message, true),
             }
             return;
         }
@@ -306,9 +344,9 @@ impl EventHandler<PlayerCommandPreprocessEvent> for Gate {
                 {
                     return;
                 }
-                tell(player, message, false)
+                self.tell(player, message, false)
             }
-            Err(message) => tell(player, &message, true),
+            Err(message) => self.tell(player, &message, true),
         }
     }
 }
@@ -316,15 +354,25 @@ impl EventHandler<PlayerCommandPreprocessEvent> for Gate {
 impl Gate {
     async fn check_timeouts(&self, server: Server) {
         let now = Instant::now();
-        if !self.0.lock().unwrap().has_expired(now) {
-            return;
+        {
+            let mut state = self.0.lock().unwrap();
+            state.has_expired(now);
+            if state.bars.is_empty() && !state.has_deadlines() {
+                return;
+            }
         }
         for player in server.get_all_players() {
             let id = player.as_entity().get_id();
+            self.update_bar(&player, now);
             if !self.0.lock().unwrap().expired(id, now) {
                 continue;
             }
-            kick(&player, "Authentication timed out. Please reconnect.").await;
+            let timeout = self.translate(
+                &player,
+                "timeout",
+                "Authentication timed out. Please reconnect.",
+            );
+            kick(&player, &timeout).await;
         }
     }
 
