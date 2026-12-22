@@ -2,10 +2,10 @@ use crate::Gate;
 use pumpkin_plugin_api::{
     Context, Player, Server,
     command::{
-        Arg, ArgumentType, Command, CommandError, CommandNode, CommandSender, ConsumedArgs,
-        StringType,
+        Arg, ArgumentType, Command, CommandError, CommandNode, CommandSender, CommandSuggestion,
+        CommandSuggestions, ConsumedArgs, StringType, SuggestionRequest,
     },
-    commands::CommandHandler,
+    commands::{CommandHandler, CommandSuggestionHandler},
     permission::{Permission, PermissionDefault, PermissionLevel},
     text::TextComponent,
     uuid,
@@ -159,7 +159,7 @@ pub async fn admin(
             actor,
             name,
             target.as_ref(),
-            true,
+            Removal::Admin,
             args.first().copied().unwrap_or(""),
         )
         .await;
@@ -180,13 +180,18 @@ pub async fn admin(
     Ok(format!("{name}: {message}"))
 }
 
+pub enum Removal {
+    Admin,
+    Player { prefixed: bool },
+}
+
 pub async fn unregister(
     gate: &Gate,
     server: &Server,
     actor: Option<u32>,
     name: &str,
     target: Option<&Player>,
-    forced: bool,
+    removal: Removal,
     input: &str,
 ) -> Result<String, String> {
     let ops = server.get_op_manager().list_ops();
@@ -203,11 +208,17 @@ pub async fn unregister(
         }) {
             return Err("Remove operator status before deleting this account.".into());
         }
-        if !state.unregister(actor, name, forced, input, Instant::now())? {
-            let command = if forced {
-                format!("/pea forceunregister {name} confirm")
-            } else {
-                "/unregister confirm".into()
+        if !state.unregister(
+            actor,
+            name,
+            matches!(removal, Removal::Admin),
+            input,
+            Instant::now(),
+        )? {
+            let command = match removal {
+                Removal::Admin => format!("/pea forceunregister {name} confirm"),
+                Removal::Player { prefixed: true } => "/pea unregister confirm".into(),
+                Removal::Player { prefixed: false } => "/unregister confirm".into(),
             };
             return Ok(format!(
                 "Anyone could claim {name} and access their player data. Confirm within 30s with {command}."
@@ -229,6 +240,48 @@ struct Handler {
     gate: Gate,
     verb: &'static str,
     argument: &'static str,
+}
+
+impl CommandSuggestionHandler for Handler {
+    async fn suggest(
+        &self,
+        sender: CommandSender,
+        _: Server,
+        request: SuggestionRequest,
+    ) -> CommandSuggestions {
+        let mut result = CommandSuggestions {
+            start: request.start,
+            length: request.remaining.len() as u32,
+            values: Vec::new(),
+        };
+        // Tab requests arrive before normal command preprocessing.
+        if !sender.is_console() {
+            let Some(player) = sender.as_player() else {
+                return result;
+            };
+            if self.gate.locked(&player)
+                || !player.has_permission(permission("pea")).await
+                || !player.has_permission(permission("info")).await
+                || self.gate.locked(&player)
+            {
+                return result;
+            }
+        }
+        let names = self
+            .gate
+            .0
+            .lock()
+            .unwrap()
+            .matching_accounts(&request.remaining);
+        result.values = names
+            .into_iter()
+            .map(|value| CommandSuggestion {
+                value,
+                tooltip: None,
+            })
+            .collect();
+        result
+    }
 }
 
 impl CommandHandler for Handler {
@@ -263,14 +316,15 @@ impl CommandHandler for Handler {
             sender.send_system_message(TextComponent::text("Use this command directly in game."));
             return Ok(0);
         }
-        let input = if self.argument.is_empty() {
-            String::new()
-        } else {
-            match args.get_value(self.argument) {
-                Arg::Simple(text) | Arg::Msg(text) => text,
-                _ => String::new(),
-            }
-        };
+        let input = self
+            .argument
+            .split_whitespace()
+            .filter_map(|arg| match args.get_value(arg) {
+                Arg::Simple(text) | Arg::Msg(text) => Some(text),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
         match admin(&self.gate, &server, None, self.verb, &input).await {
             Ok(message) => {
                 for line in message.lines() {
@@ -318,16 +372,29 @@ pub async fn register(context: &Context, gate: &Gate) -> Result<(), String> {
         if name == "login" {
             names.push("l".into());
         }
-        let greedy = || {
-            CommandNode::argument(argument, &ArgumentType::String(StringType::Greedy))
-                .execute(handler(name, argument))
+        let arguments = || {
+            let (first, last) = argument
+                .split_once(' ')
+                .map_or((None, argument), |(a, b)| (Some(a), b));
+            let mut tail = CommandNode::argument(last, &ArgumentType::String(StringType::Greedy))
+                .execute(handler(name, argument));
+            if name == "info" {
+                tail = tail.suggest(handler(name, argument));
+            }
+            match first {
+                Some(first) => {
+                    CommandNode::argument(first, &ArgumentType::String(StringType::SingleWord))
+                        .then(tail)
+                }
+                None => tail,
+            }
         };
         for alias in &names {
             let node = CommandNode::literal(alias);
             root = root.then(if argument.is_empty() {
                 node.execute(handler(name, argument))
             } else {
-                node.then(greedy())
+                node.then(arguments())
             });
         }
         if privileged(name) {
@@ -337,7 +404,7 @@ pub async fn register(context: &Context, gate: &Gate) -> Result<(), String> {
         let command = if argument.is_empty() {
             command.execute(handler(name, argument))
         } else {
-            command.then(greedy())
+            command.then(arguments())
         };
         context.register_command(command, permission).await;
     }

@@ -22,17 +22,13 @@ pub(super) fn timestamp() -> String {
 }
 
 impl State {
-    pub fn countdown(&self, id: u32, now: Instant) -> Option<(bool, u64, f32)> {
+    pub fn countdown(&self, id: u32, now: Instant) -> Option<(bool, Duration, f32)> {
         if !self.config.timeouts.boss_bar {
             return None;
         }
         let (login, total) = *self.waiting.get(&id)?;
         let left = self.deadlines.get(&id)?.checked_duration_since(now)?;
-        Some((
-            login,
-            left.as_secs_f64().ceil() as u64,
-            (left.as_secs_f32() / total as f32).min(1.0),
-        ))
+        Some((login, left, (left.as_secs_f32() / total as f32).min(1.0)))
     }
 
     pub fn stats(&self, now: Instant) -> String {
@@ -54,6 +50,19 @@ impl State {
             a.registrations,
             a.restored
         )
+    }
+
+    pub fn matching_accounts(&self, prefix: &str) -> Vec<String> {
+        let prefix = prefix.to_lowercase();
+        let mut names: Vec<_> = self
+            .accounts
+            .keys()
+            .filter(|name| name.to_lowercase().starts_with(&prefix))
+            .cloned()
+            .collect();
+        names.sort_unstable();
+        names.truncate(100);
+        names
     }
 
     pub fn info(&self, name: &str, online: Option<u32>, now: Instant) -> Result<String, String> {
@@ -99,16 +108,16 @@ impl State {
             },
             format!("Reconnect session: {ticket}"),
         ];
-        if self.config.administration.show_ips {
-            for (label, ip) in [
-                ("Registration IP", a.registration_ip),
-                ("Last login IP", a.last_ip),
-            ] {
-                lines.push(format!(
-                    "{label}: {}",
-                    ip.map_or("Unknown".into(), |ip| ip.to_string())
-                ));
-            }
+        for (label, ip) in [
+            ("Registration IP", a.registration_ip),
+            ("Last login IP", a.last_ip),
+        ] {
+            let value = if self.config.administration.show_ips {
+                ip.map_or("Unknown".into(), |ip| ip.to_string())
+            } else {
+                "Hidden".into()
+            };
+            lines.push(format!("{label}: {value}"));
         }
         let shared = if let Some(ip) = a.registration_ip {
             let mut names: Vec<_> = self
@@ -126,7 +135,7 @@ impl State {
         } else {
             "Unknown".into()
         };
-        lines.push(format!("Shared registration IP: {shared}"));
+        lines.push(format!("Other accounts on this registration IP: {shared}"));
         Ok(lines.join("\n"))
     }
 
@@ -273,7 +282,7 @@ mod tests {
                 .is_err()
         );
         let info = s.info("Steve", None, now).unwrap();
-        assert!(info.contains("Shared registration IP: Alex"));
+        assert!(info.contains("Other accounts on this registration IP: Alex"));
         assert!(!info.contains("192.0.2.22"));
         assert!(s.stats(now).contains("Failed logins: 1"));
         assert_eq!(s.locks.counts(now), (1, 1));

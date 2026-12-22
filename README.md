@@ -23,8 +23,9 @@ without whitespace. Wait five seconds after a failed password check.
 Use the same name and capitalization each time. By default, names are reserved
 case-insensitively and the server-provided UUID must match.
 
-Use Tab to complete the command name. The plugin does not suggest password
-values. It consumes credentials before normal command dispatch.
+Use Tab to complete the command name. Registration shows separate
+`<password>` and `<confirm>` arguments. When using `/pea unregister`,
+confirm with `/pea unregister confirm`. The plugin does not suggest password values. It consumes credentials before normal command dispatch.
 Until login, it cancels other commands and listens for movement, chat,
 block changes, interactions, item drops and inventory events to cancel them.
 
@@ -81,7 +82,10 @@ the player's identity before using `/pea forcelogin`.
 
 ### Account privacy and deletion
 
-`/pea info` hides addresses from both players and console by default.
+`/pea info` completes matching registered names, including offline accounts,
+for authorized users. The registration and last login IP fields show `Hidden`
+by default for players and console. The separate “Other accounts on this
+registration IP” line lists matching names only.
 `administration.show_ips = true` enables address display and records IPs on
 new online registrations and successful password logins. Disabling it hides
 saved addresses. Registration limits can independently record registration
@@ -114,7 +118,7 @@ cargo test --locked --release
 2. For a standalone offline Java server, set `online_mode = false` in the
    existing `[networking.java]` section of `pumpkin.toml`. Keep access private
    during setup. Approve `fs.write.data` when loading the plugin.
-3. Verify `Loaded pumpkinessauth (0.11.0)` and test the login gate before
+3. Verify `Loaded pumpkinessauth (0.11.1)` and test the login gate before
    allowing players in. Have trusted players claim existing names first,
    especially staff. Anyone who connects first can claim an unregistered name.
 
@@ -249,6 +253,9 @@ login_seconds = 5
 
 ### Countdown and messages
 
+The countdown uses a neutral white bar with a muted gray title. The title
+fades toward red over the last 15 to 10 seconds, then the bar turns red for
+the final 10 seconds. Progress updates every five ticks.
 Set `timeouts.boss_bar = false` to hide the countdown. A zero timeout also
 hides it. The bar clears on successful authentication. Edit or add the
 following tables in `config.toml`, then run `/pea reload`. English is built in.

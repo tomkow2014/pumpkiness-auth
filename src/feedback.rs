@@ -143,22 +143,40 @@ impl LoginEffects {
     }
 }
 
+// The native fill palette has no gray. Use its neutral white texture and
+// interpolate the RGB title from soft gray to PumpkinEss red over five seconds.
+const WHITE_BAR: u8 = 6;
+const RED_BAR: u8 = 2;
+const WARNING: u64 = 10;
+fn title_color(left: f32) -> (u8, u8, u8) {
+    let t = ((15.0 - left) / 5.0).clamp(0.0, 1.0);
+    let blend = |from: f32, to: u8| (from + (to as f32 - from) * t).round() as u8;
+    (blend(183., RED.0), blend(186., RED.1), blend(190., RED.2))
+}
+
 impl crate::Gate {
     pub fn update_bar(&self, player: &Player, now: std::time::Instant) {
         let entity = player.as_entity().get_id();
-
         let update = {
             let mut state = self.0.lock().unwrap();
-            if let Some((login, seconds, health)) = state.countdown(entity, now) {
-                Some((state.bars.insert(entity), login, seconds, health))
-            } else if state.bars.remove(&entity) {
+            if let Some((login, left, health)) = state.countdown(entity, now) {
+                let seconds = left.as_secs_f64().ceil() as u64;
+                let previous = state.bars.insert(entity, seconds);
+                Some((previous, login, left.as_secs_f32(), seconds, health))
+            } else if state.bars.remove(&entity).is_some() {
                 None
             } else {
                 return;
             }
         };
         let id = pumpkin_plugin_api::uuid::parse("8b622a5f-ce30-4b51-9db3-bd63bea4a681").unwrap();
-        if let Some((new, login, seconds, health)) = update {
+        let Some((previous, login, left, seconds, health)) = update else {
+            player.send_bossbar_raw(id, 1, None, 0., WHITE_BAR, 0, 0);
+            return;
+        };
+        let urgent = seconds <= WARNING;
+        let color = if urgent { RED_BAR } else { WHITE_BAR };
+        if previous != Some(seconds) || (10.0..15.0).contains(&left) {
             let (key, default) = if login {
                 ("login_bar", "Sign in • {seconds}s")
             } else {
@@ -169,18 +187,19 @@ impl crate::Gate {
                 .replace("{seconds}", &seconds.to_string());
             player.send_bossbar_raw(
                 id,
-                if new { 0 } else { 3 },
-                Some(accent(&title, GOLD)),
+                if previous.is_none() { 0 } else { 3 },
+                Some(accent(&title, title_color(left))),
                 health,
-                1,
+                color,
                 0,
                 0,
             );
-            if !new {
-                player.send_bossbar_raw(id, 2, None, health, 1, 0, 0);
+        }
+        if let Some(old) = previous {
+            if (old <= WARNING) != urgent {
+                player.send_bossbar_raw(id, 4, None, health, color, 0, 0);
             }
-        } else {
-            player.send_bossbar_raw(id, 1, None, 0., 1, 0, 0);
+            player.send_bossbar_raw(id, 2, None, health, color, 0, 0);
         }
     }
 }

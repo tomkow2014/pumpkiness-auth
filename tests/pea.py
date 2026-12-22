@@ -1,14 +1,23 @@
 """Exercise the /pea command tree and live configuration reload on Java 26.4."""
 
+from io import BytesIO
 import tempfile
 import shutil
 from pathlib import Path
 
-from disconnect import PROJECT, Client, connect, expect, start
+from disconnect import PROJECT, Client, connect, expect, start, mc
 
 
 class CommandClient(Client):
     def play(self, kind, data, events):
+        if kind == 16:
+            buf = BytesIO(data)
+            request, start, length, count = [mc.read_varint(buf) for _ in range(4)]
+            names = []
+            for _ in range(count):
+                names.append(buf.read(mc.read_varint(buf)).decode())
+                assert buf.read(1) == b"\x00"
+            events.put((request, start, length, sorted(names)))
         if kind == 17:
             self.commands = data
         super().play(kind, data, events)
@@ -23,6 +32,8 @@ def run(root):
         expect(events, "Register with")
         for literal in ("pea", "help", "reload"):
             assert bytes([len(literal)]) + literal.encode() in bot.commands
+        assert b"password confirm" not in bot.commands
+        assert b"\x08password" in bot.commands and b"\x07confirm" in bot.commands
         bot.command("pea")
         expect(events, "/pea help")
         bot.command("pea reload")
@@ -43,6 +54,10 @@ def run(root):
         bot.command("pea help")
         expect(events, "/pea forceunregister")
         expect(events, "/pea reload")
+        console("pea forceregister TestOffline test-only-long-enough-456")
+        expect(logs, "Account registered")
+        bot.send(15, mc.varint(17) + mc.string("/pea info te"))
+        expect(events, (17, 10, 2, ["TestOffline", "Tester"]))
         bot.command("pea forceunregister Tester")
         expect(events, "Remove operator status")
         bot.command("forcelogout Tester")

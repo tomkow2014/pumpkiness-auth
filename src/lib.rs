@@ -132,9 +132,16 @@ impl Plugin for PumpkinEssAuth {
             true,
         );
         restricted!(listen);
-        scheduler::schedule_repeating_task(20, 20, move |server| {
-            let gate = gate.clone();
+        let timers = gate.clone();
+        scheduler::schedule_repeating_task(5, 5, move |server| {
+            let gate = timers.clone();
             async move { gate.check_timeouts(server).await }
+        });
+        scheduler::schedule_repeating_task(20, 20, move |_| {
+            let gate = gate.clone();
+            async move {
+                gate.0.lock().unwrap().has_expired(Instant::now());
+            }
         });
         Ok(())
     }
@@ -270,7 +277,12 @@ impl EventHandler<PlayerCommandPreprocessEvent> for Gate {
             }
             let mut args = command.split_whitespace().skip(1);
             let Some(input) = args.next().filter(|_| args.next().is_none()) else {
-                self.tell(player, "Use /unregister <password>.", true);
+                let usage = if prefixed {
+                    "Use /pea unregister <password>."
+                } else {
+                    "Use /unregister <password>."
+                };
+                self.tell(player, usage, true);
                 return;
             };
             match commands::unregister(
@@ -279,7 +291,7 @@ impl EventHandler<PlayerCommandPreprocessEvent> for Gate {
                 Some(id),
                 &player.get_name(),
                 Some(player),
-                false,
+                commands::Removal::Player { prefixed },
                 input,
             )
             .await
@@ -355,8 +367,7 @@ impl Gate {
     async fn check_timeouts(&self, server: Server) {
         let now = Instant::now();
         {
-            let mut state = self.0.lock().unwrap();
-            state.has_expired(now);
+            let state = self.0.lock().unwrap();
             if state.bars.is_empty() && !state.has_deadlines() {
                 return;
             }
