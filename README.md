@@ -83,7 +83,7 @@ cargo test --locked --release
 2. For a standalone offline Java server, set `online_mode = false` in the
    existing `[networking.java]` section of `pumpkin.toml`. Keep access private
    during setup. Approve `fs.write.data` when loading the plugin.
-3. Verify `Loaded pumpkinessauth (0.10.0)` and test the login gate before
+3. Verify `Loaded pumpkinessauth (0.10.1)` and test the login gate before
    allowing players in. Have trusted players claim existing names first,
    especially staff. Anyone who connects first can claim an unregistered name.
 
@@ -154,6 +154,7 @@ require_uppercase = false
 require_lowercase = false
 require_digit = false
 require_symbol = false
+block_common_passwords = true
 blocked = []
 
 [timeouts]
@@ -183,6 +184,8 @@ login_seconds = 5
   100 characters. Whitespace is prohibited. Digits are 0–9. Symbols are
   non-alphanumeric characters such as `!` or `#`. New passwords must differ
   from the player name and the [built-in common passwords](src/common-passwords.txt).
+  Set `block_common_passwords = false` under `[password]` to skip only the
+  built-in list. The default is `true` even when the setting is omitted.
   Add server-specific entries with `blocked = ["ExampleServer123"]`. All three
   comparisons ignore capitalization. Existing passwords still work.
 - Timeouts start on join. Players who miss the deadline are disconnected.

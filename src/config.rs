@@ -80,6 +80,7 @@ fn commented(input: &str) -> String {
                 ("sessions", "reconnect_seconds") => {
                     "Time to rejoin from the same IP without a password (0 = off)"
                 }
+                ("password", "block_common_passwords") => "Reject passwords on the built-in list",
                 ("names", "block_case_variants") => "Treat Steve and steve as the same name",
                 ("timeouts", "register_seconds") => "Time to register before a kick (0 = off)",
                 ("timeouts", "login_seconds") => "Time to log in before a kick (0 = off)",
@@ -202,6 +203,7 @@ pub struct Password {
     require_lowercase: bool,
     require_digit: bool,
     require_symbol: bool,
+    block_common_passwords: bool,
     blocked: Vec<String>,
 }
 
@@ -214,6 +216,7 @@ impl Default for Password {
             require_lowercase: false,
             require_digit: false,
             require_symbol: false,
+            block_common_passwords: true,
             blocked: Vec::new(),
         }
     }
@@ -318,9 +321,10 @@ impl Password {
         if folded == name.to_lowercase() {
             return Err("Your password cannot be your player name.".into());
         }
-        if include_str!("common-passwords.txt")
-            .lines()
-            .any(|word| word == folded)
+        if (self.block_common_passwords
+            && include_str!("common-passwords.txt")
+                .lines()
+                .any(|word| word == folded))
             || self
                 .blocked
                 .iter()
@@ -361,6 +365,21 @@ impl Password {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn common_password_switch_only_controls_the_builtin_list() {
+        let defaults: Config = toml::from_str("[password]\nmin_length = 3").unwrap();
+        assert!(defaults.password.check_new("Alex", "PaSSword123").is_err());
+        let config: Config = toml::from_str(
+            "[password]\nblock_common_passwords = false\nblocked = ['minecraft123']",
+        )
+        .unwrap();
+        let rules = config.password;
+        assert!(rules.check_new("Alex", "PaSSword123").is_ok());
+        assert!(rules.check_new("Alex", "Minecraft123").is_err());
+        assert!(rules.check_new("Password123", "password123").is_err());
+        assert!(rules.check_new("Alex", "short").is_err());
+    }
 
     #[test]
     fn inline_comments_preserve_custom_notes() {
