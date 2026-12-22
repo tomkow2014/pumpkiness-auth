@@ -52,20 +52,64 @@ impl State {
         )
     }
 
-    pub fn matching_accounts(&self, prefix: &str) -> Vec<String> {
+    pub fn suggestions(
+        &self,
+        verb: &str,
+        prefix: &str,
+        online: &[(u32, String)],
+        now: Instant,
+    ) -> Vec<String> {
         let prefix = prefix.to_lowercase();
-        let mut names: Vec<_> = self
-            .accounts
-            .keys()
-            .filter(|name| name.to_lowercase().starts_with(&prefix))
-            .cloned()
-            .collect();
+        let mut names = Vec::new();
+        let mut add = |name: &str| {
+            if name.to_lowercase().starts_with(&prefix) {
+                names.push(name.to_owned());
+            }
+        };
+        match verb {
+            "info" | "unlock" | "forceunregister" | "forcechangepassword" => {
+                for name in self.accounts.keys() {
+                    add(name);
+                }
+            }
+            "forceregister" | "forcelogin" | "forcelogout" => {
+                for (entity, name) in online {
+                    let valid = match verb {
+                        "forceregister" => self.lookup(name).is_none() && !self.case_taken(name),
+                        "forcelogin" => self.lookup(name).is_some() && !self.signed_in(*entity),
+                        _ => self.signed_in(*entity),
+                    };
+                    if valid {
+                        add(name);
+                    }
+                }
+                if verb == "forcelogout" {
+                    for (name, ticket) in &self.reconnects {
+                        if ticket.expires > now {
+                            add(name);
+                        }
+                    }
+                }
+            }
+            "unlockip" if self.config.administration.show_ips => {
+                for address in self.locks.penalized_addresses(now) {
+                    add(address);
+                }
+            }
+            _ => {}
+        }
         names.sort_unstable();
+        names.dedup();
         names.truncate(100);
         names
     }
 
-    pub fn info(&self, name: &str, online: Option<u32>, now: Instant) -> Result<String, String> {
+    pub fn info(
+        &self,
+        name: &str,
+        online: Option<u32>,
+        now: Instant,
+    ) -> Result<(String, Vec<String>), String> {
         let key = self.lookup(name).ok_or("No account for that name.")?;
         let a = &self.accounts[key];
         let status = match online {
@@ -119,24 +163,25 @@ impl State {
             };
             lines.push(format!("{label}: {value}"));
         }
-        let shared = if let Some(ip) = a.registration_ip {
-            let mut names: Vec<_> = self
-                .accounts
-                .iter()
-                .filter(|(other, b)| *other != key && b.registration_ip == Some(ip))
-                .map(|(n, _)| n.as_str())
-                .collect();
-            names.sort_unstable();
-            if names.is_empty() {
-                "None".into()
+        let mut shared = Vec::new();
+        if let Some(ip) = a.registration_ip {
+            shared.extend(
+                self.accounts
+                    .iter()
+                    .filter(|(other, b)| *other != key && b.registration_ip == Some(ip))
+                    .map(|(name, _)| name.clone()),
+            );
+            shared.sort_unstable();
+        }
+        if shared.is_empty() {
+            let status = if a.registration_ip.is_some() {
+                "None"
             } else {
-                names.join(", ")
-            }
-        } else {
-            "Unknown".into()
-        };
-        lines.push(format!("Other accounts on this registration IP: {shared}"));
-        Ok(lines.join("\n"))
+                "Unknown"
+            };
+            lines.push(format!("Registration IP shared with: {status}"));
+        }
+        Ok((lines.join("\n"), shared))
     }
 
     pub fn unlock(&mut self, target: &str, address: bool) -> Result<String, String> {
@@ -281,25 +326,28 @@ mod tests {
             s.authenticate(1, "Steve", "1".into(), "login incorrect", now)
                 .is_err()
         );
-        let info = s.info("Steve", None, now).unwrap();
-        assert!(info.contains("Other accounts on this registration IP: Alex"));
+        let (info, shared) = s.info("Steve", None, now).unwrap();
+        assert_eq!(shared, ["Alex"]);
         assert!(!info.contains("192.0.2.22"));
         assert!(s.stats(now).contains("Failed logins: 1"));
         assert_eq!(s.locks.counts(now), (1, 1));
+        assert!(s.suggestions("unlockip", "", &[], now).is_empty());
+        s.config.administration.show_ips = true;
+        assert_eq!(s.suggestions("unlockip", "192.", &[], now), ["192.0.2.22"]);
         s.unlock("Steve", false).unwrap();
         assert_eq!(s.locks.counts(now), (0, 1));
         assert!(!s.retries.contains_key("Steve"));
         s.unlock("::ffff:192.0.2.22", true).unwrap();
         assert_eq!(s.locks.counts(now), (0, 0));
-        s.config.administration.show_ips = true;
+        assert!(s.suggestions("unlockip", "", &[], now).is_empty());
         s.authenticate(1, "Steve", "1".into(), "login test-only-123", now)
             .unwrap();
-        let info = s.info("Steve", Some(1), now).unwrap();
+        let (info, _) = s.info("Steve", Some(1), now).unwrap();
         assert!(info.contains("Last login IP: 192.0.2.22"));
         assert!(info.contains("Status: Authenticated"));
         let s = State::load(dir.clone()).unwrap();
         assert!(s.accounts["Steve"].last_login.is_some());
-        assert!(!s.info("Steve", None, now).unwrap().contains("192.0.2.22"));
+        assert!(!s.info("Steve", None, now).unwrap().0.contains("192.0.2.22"));
         fs::remove_dir_all(dir).unwrap();
     }
 

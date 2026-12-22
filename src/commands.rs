@@ -119,7 +119,7 @@ pub fn permission(verb: &str) -> String {
 pub async fn admin(
     gate: &Gate,
     server: &Server,
-    actor: Option<u32>,
+    actor: Option<&Player>,
     verb: &str,
     input: &str,
 ) -> Result<String, String> {
@@ -147,7 +147,23 @@ pub async fn admin(
         .as_ref()
         .map(|p| (p.as_entity().get_id(), uuid::to_string(p.get_id())));
     if verb == "info" {
-        return gate.0.lock().unwrap().info(name, online.map(|v| v.0), now);
+        let (mut text, shared) = gate
+            .0
+            .lock()
+            .unwrap()
+            .info(name, online.map(|v| v.0), now)?;
+        if !shared.is_empty() {
+            if let Some(player) = actor {
+                gate.tell(player, &text, false);
+                crate::feedback::shared_accounts(player, &shared);
+                return Ok(String::new());
+            }
+            text.push_str(&format!(
+                "\nRegistration IP shared with: {}",
+                shared.join(", ")
+            ));
+        }
+        return Ok(text);
     }
     if verb == "forceunregister" {
         if !matches!(args.as_slice(), [] | ["confirm"]) {
@@ -156,7 +172,7 @@ pub async fn admin(
         return unregister(
             gate,
             server,
-            actor,
+            actor.map(|p| p.as_entity().get_id()),
             name,
             target.as_ref(),
             Removal::Admin,
@@ -246,7 +262,7 @@ impl CommandSuggestionHandler for Handler {
     async fn suggest(
         &self,
         sender: CommandSender,
-        _: Server,
+        server: Server,
         request: SuggestionRequest,
     ) -> CommandSuggestions {
         let mut result = CommandSuggestions {
@@ -261,18 +277,27 @@ impl CommandSuggestionHandler for Handler {
             };
             if self.gate.locked(&player)
                 || !player.has_permission(permission("pea")).await
-                || !player.has_permission(permission("info")).await
+                || !player.has_permission(permission(self.verb)).await
                 || self.gate.locked(&player)
             {
                 return result;
             }
         }
-        let names = self
-            .gate
-            .0
-            .lock()
-            .unwrap()
-            .matching_accounts(&request.remaining);
+        let online = if matches!(self.verb, "forceregister" | "forcelogin" | "forcelogout") {
+            server
+                .get_all_players()
+                .into_iter()
+                .map(|player| (player.as_entity().get_id(), player.get_name()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let names = self.gate.0.lock().unwrap().suggestions(
+            self.verb,
+            &request.remaining,
+            &online,
+            Instant::now(),
+        );
         result.values = names
             .into_iter()
             .map(|value| CommandSuggestion {
@@ -378,13 +403,18 @@ pub async fn register(context: &Context, gate: &Gate) -> Result<(), String> {
                 .map_or((None, argument), |(a, b)| (Some(a), b));
             let mut tail = CommandNode::argument(last, &ArgumentType::String(StringType::Greedy))
                 .execute(handler(name, argument));
-            if name == "info" {
+            if matches!(last, "player" | "address") {
                 tail = tail.suggest(handler(name, argument));
             }
             match first {
                 Some(first) => {
-                    CommandNode::argument(first, &ArgumentType::String(StringType::SingleWord))
-                        .then(tail)
+                    let head =
+                        CommandNode::argument(first, &ArgumentType::String(StringType::SingleWord));
+                    if first == "player" {
+                        head.suggest(handler(name, argument)).then(tail)
+                    } else {
+                        head.then(tail)
+                    }
                 }
                 None => tail,
             }

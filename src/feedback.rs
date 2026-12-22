@@ -78,6 +78,20 @@ pub fn message(text: &str, error: bool) -> TextComponent {
     }
 }
 
+pub fn shared_accounts(player: &Player, names: &[String]) {
+    for chunk in names.chunks(8) {
+        let mut line = accent("Registration IP shared with", BLUE).add_child(gray(": "));
+        for (index, name) in chunk.iter().enumerate() {
+            if index > 0 {
+                line = line.add_child(gray(", "));
+            }
+            line =
+                line.add_child(accent(name, TEAL).click_run_command(&format!("/pea info {name}")));
+        }
+        player.send_system_message(line, false);
+    }
+}
+
 impl crate::Gate {
     pub fn translate(&self, player: &Player, key: &str, default: &str) -> String {
         let locale = player.get_locale();

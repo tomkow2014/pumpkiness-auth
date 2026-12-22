@@ -80,12 +80,18 @@ Registration and resets also work offline. An account created offline binds
 to the UUID on its first successful login, including a forced login. Verify
 the player's identity before using `/pea forcelogin`.
 
+Tab suggests targets according to the command and your permission. Registration
+and login commands suggest eligible online players. Forced logout also includes
+offline players with reconnect tickets. Account commands include offline names.
+`/pea unlockip` suggests addresses with active penalties or failed attempts
+only when `administration.show_ips` is enabled. Passwords have no suggestions.
+
 ### Account privacy and deletion
 
 `/pea info` completes matching registered names, including offline accounts,
 for authorized users. The registration and last login IP fields show `Hidden`
-by default for players and console. The separate “Other accounts on this
-registration IP” line lists matching names only.
+by default for players and console. Click a name under “Registration IP shared with”
+to open that account’s `/pea info` report.
 `administration.show_ips = true` enables address display and records IPs on
 new online registrations and successful password logins. Disabling it hides
 saved addresses. Registration limits can independently record registration
@@ -118,7 +124,7 @@ cargo test --locked --release
 2. For a standalone offline Java server, set `online_mode = false` in the
    existing `[networking.java]` section of `pumpkin.toml`. Keep access private
    during setup. Approve `fs.write.data` when loading the plugin.
-3. Verify `Loaded pumpkinessauth (0.11.1)` and test the login gate before
+3. Verify `Loaded pumpkinessauth (0.11.2)` and test the login gate before
    allowing players in. Have trusted players claim existing names first,
    especially staff. Anyone who connects first can claim an unregistered name.
 
@@ -153,7 +159,7 @@ outstanding reconnect tickets. Omitted settings use these defaults.
 ```toml
 [administration]
 show_ips = false
-allow_unregister = false
+allow_unregister = false  # Allow players to delete their login account. Minecraft player data stays intact.
 
 [login_effects]
 action_bar = true

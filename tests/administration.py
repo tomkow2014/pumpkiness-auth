@@ -53,7 +53,7 @@ registered = "Account ready."
             console("pea stats")
             expect(logs, "Authenticated players: 1")
             console("pea info Tester")
-            expect(logs, "Other accounts on this registration IP: None")
+            expect(logs, "Registration IP shared with: None")
             console("pea unlock Tester")
             expect(logs, "Account unlocked")
             console("pea unlockip 127.0.0.1")

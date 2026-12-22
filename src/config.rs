@@ -112,7 +112,7 @@ fn commented(input: &str) -> String {
                     "Record last login IP and show addresses in /pea info"
                 }
                 ("administration", "allow_unregister") => {
-                    "Allow players to release their account name"
+                    "Allow players to delete their login account. Minecraft player data stays intact."
                 }
                 ("timeouts", "boss_bar") => "Show remaining login or registration time",
                 ("timeouts", "register_seconds") => "Time to register before a kick (0 = off)",

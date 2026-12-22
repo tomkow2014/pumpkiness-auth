@@ -103,6 +103,20 @@ impl Lockouts {
         self.clear(format!("ip:{}", ip.to_canonical()))
     }
 
+    pub fn penalized_addresses(&self, now: Instant) -> impl Iterator<Item = &str> {
+        self.active
+            .iter()
+            .filter(move |(_, end)| **end > now)
+            .map(|(key, _)| key)
+            .chain(
+                self.failures
+                    .iter()
+                    .filter(move |(_, (_, end))| *end > now)
+                    .map(|(key, _)| key),
+            )
+            .filter_map(|key| key.strip_prefix("ip:"))
+    }
+
     pub fn counts(&self, now: Instant) -> (usize, usize) {
         let mut counts = (0, 0);
         for (key, end) in &self.active {

@@ -317,7 +317,7 @@ impl EventHandler<PlayerCommandPreprocessEvent> for Gate {
             let input = command
                 .split_once(char::is_whitespace)
                 .map_or("", |(_, rest)| rest);
-            match commands::admin(self, &server, Some(id), &verb, input).await {
+            match commands::admin(self, &server, Some(player), &verb, input).await {
                 Ok(message) => self.tell(player, &message, false),
                 Err(message) => self.tell(player, &message, true),
             }
