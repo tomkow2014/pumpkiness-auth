@@ -201,6 +201,12 @@ requirement with `/pea unrequire2fa` leaves group and permission rules intact.
 For offline protection, install the matching PumpkinEssPerms build. It checks
 current rules for the UUID bound to the account. Online checks use Pumpkin.
 
+If a wildcard such as `*` gives staff unwanted restrictions, set
+`administration.ignore_security_permissions = true` to ignore all three nodes
+for everyone, including explicit and group grants. Command permissions still
+apply. For a single group, deny `pumpkinessauth:security.*` in that group
+instead of disabling these checks server-wide.
+
 By default, native OP protections apply alongside these grants. Set
 `administration.ignore_native_ops = true` to ignore OP status for enrollment,
 both reconnect policies, console-only OP factor resets and the OP deletion
@@ -277,7 +283,7 @@ cargo test --locked --release
 2. For a standalone offline Java server, set `online_mode = false` in the
    existing `[networking.java]` section of `pumpkin.toml`. Keep access private
    during setup. Approve `fs.write.data` when loading the plugin.
-3. Verify `Loaded pumpkinessauth (0.12.9)` and test the login gate before
+3. Verify `Loaded pumpkinessauth (0.12.10)` and test the login gate before
    allowing players in. Have trusted players claim existing names first,
    especially staff. Anyone who connects first can claim an unregistered name.
 
@@ -312,6 +318,7 @@ outstanding reconnect tickets. Omitted settings use these defaults.
 ```toml
 [administration]
 ignore_native_ops = false  # Ignore server OP status for 2FA requirements, 2FA resets, reconnects and account deletion
+ignore_security_permissions = false  # Ignore all pumpkinessauth:security.* grants, including those from *
 show_ips = false
 allow_unregister = false  # Allow players to delete their login account. Minecraft player data stays intact.
 

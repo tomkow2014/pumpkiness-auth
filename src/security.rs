@@ -18,14 +18,24 @@ pub const NODES: [(&str, &str); 3] = [
 ];
 
 impl Gate {
+    fn ignore_security_permissions(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .config
+            .administration
+            .ignore_security_permissions
+    }
+
     // Always evaluate grants before consuming a reconnect ticket. Permission
     // callbacks may re-enter the host, so never hold State across these calls.
     pub async fn refresh_access(&self, server: &Server, player: &Player) {
         let id = player.as_entity().get_id();
+        let check = !self.ignore_security_permissions();
         let access = Access {
             op: server.get_op_manager().is_op(player.get_id()),
-            require_2fa: player.has_permission(REQUIRE.into()).await,
-            disable_sessions: player.has_permission(DISABLE_SESSIONS.into()).await,
+            require_2fa: check && player.has_permission(REQUIRE.into()).await,
+            disable_sessions: check && player.has_permission(DISABLE_SESSIONS.into()).await,
         };
         self.0.lock().unwrap().factors.access.insert(id, access);
     }
@@ -36,6 +46,9 @@ impl Gate {
         name: &str,
         target: Option<&Player>,
     ) -> Result<(), String> {
+        if self.ignore_security_permissions() {
+            return Ok(());
+        }
         const DENIED: &str = "Only the console can make this change to a protected account.";
         if let Some(player) = target
             && player.has_permission(PROTECTED.into()).await

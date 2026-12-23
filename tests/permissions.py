@@ -64,6 +64,30 @@ def run(root):
             expect(other, "2FA required")
         command("pea unlock Sam", "Account unlocked")
 
+        with connect(port, "Alex") as (alex, other):
+            expect(other, "Register with")
+            command("pep grant Alex *", "Granted")
+            alex.command("register test-only-789 test-only-789")
+            expect(other, "2FA required")
+            admin.command("pea unlock Alex")
+            expect(events, "protected account")
+        expect(logs, "Alex left")
+        admin.command("pea unlock Alex")
+        expect(events, "protected account")
+        config.write_text("[administration]\nignore_native_ops=true\nignore_security_permissions=true\n" + settings)
+        command("pea reload", "configuration reloaded")
+        admin.command("pea unlock Alex")
+        expect(events, "Account unlocked")
+        with connect(port, "Alex") as (alex, other):
+            expect(other, "Sign in with")
+            alex.command("login test-only-789")
+            expect(other, "Signed in")
+            admin.command("pea unlock Alex")
+            expect(events, "Account unlocked")
+        expect(logs, "Alex left")
+        with connect(port, "Alex") as (_, other):
+            expect(other, "session was restored")
+
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:

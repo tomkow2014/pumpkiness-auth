@@ -151,7 +151,9 @@ impl State {
         let config = Config::load(&path)?;
         let policy_changed = config.two_factor != self.config.two_factor
             || config.administration.ignore_native_ops
-                != self.config.administration.ignore_native_ops;
+                != self.config.administration.ignore_native_ops
+            || config.administration.ignore_security_permissions
+                != self.config.administration.ignore_security_permissions;
         if policy_changed {
             self.factors.setups.clear();
             self.factors.resets.clear();

@@ -23,6 +23,7 @@ pub struct Config {
 #[serde(default, deny_unknown_fields)]
 pub struct Administration {
     pub ignore_native_ops: bool,
+    pub ignore_security_permissions: bool,
     pub show_ips: bool,
     pub allow_unregister: bool,
 }
@@ -129,6 +130,9 @@ fn commented(input: &str) -> String {
                 }
                 ("two_factor.administration", "operator_reset_console_only") => {
                     "Only the server console can reset an operator’s 2FA"
+                }
+                ("administration", "ignore_security_permissions") => {
+                    "Ignore all pumpkinessauth:security.* grants, including those from *"
                 }
                 ("administration", "ignore_native_ops") => {
                     "Ignore server OP status for 2FA requirements, 2FA resets, reconnects and account deletion"
@@ -576,6 +580,7 @@ mod tests {
         let defaults = Config::load(&path).unwrap();
         assert!(!defaults.two_factor.enabled && !defaults.two_factor.allow_enrollment);
         assert!(!defaults.administration.ignore_native_ops);
+        assert!(!defaults.administration.ignore_security_permissions);
         for enabled in [true, false] {
             fs::write(
                 &path,
