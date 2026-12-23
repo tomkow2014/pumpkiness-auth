@@ -148,16 +148,7 @@ impl crate::Gate {
                 _ => line,
             };
             let translated = self.translate(player, key, line);
-            let mut component = message(&translated, error);
-            if matches!(
-                key,
-                "login_prompt" | "register_prompt" | "factor_prompt" | "enroll_prompt"
-            ) && crate::dialogs::supported(player)
-            {
-                component =
-                    component.add_child(accent(" [Open]", GOLD).click_run_command("/pea dialog"));
-            }
-            player.send_system_message(component, false);
+            player.send_system_message(message(&translated, error), false);
         }
     }
 }

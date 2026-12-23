@@ -32,7 +32,12 @@ pub fn supported(player: &Player) -> bool {
 }
 
 fn button(label: &str, action: Value) -> Value {
-    json!({"label":{"text":label,"color":"#D8C092"},"width":145,"action":action})
+    let color = match label {
+        "Verify" | "Register" | "Sign in" | "Start setup" => "#97C19E",
+        "Cancel setup" => "#D98B8B",
+        _ => "#D8C092",
+    };
+    json!({"label":{"text":label,"color":color},"width":145,"action":action})
 }
 
 fn screen(title: &str, body: &str, actions: Vec<Value>) -> Value {
@@ -385,8 +390,17 @@ impl Gate {
         drop(state);
         if let Some(java) = player.as_java() {
             java.send_raw_packet(53, &patch(&[0; 128 * 128]));
-            if player.get_inventory().get_off_hand().is_none() {
-                java.send_raw_packet(111, &[40, 0]);
+            // The client may have moved the preview. Pumpkin's delta sync
+            // cannot see a client-only item. Never erase a real stack.
+            let inventory = player.get_inventory();
+            inventory.sync();
+            for slot in (0..36).chain([40]) {
+                if player.get_inventory_item(slot).is_none() {
+                    java.send_raw_packet(111, &[slot, 0]);
+                }
+            }
+            if inventory.get_cursor_item().is_none() {
+                java.send_raw_packet(99, &[0]);
             }
         }
     }

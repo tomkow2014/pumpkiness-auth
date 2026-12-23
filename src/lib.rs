@@ -63,7 +63,6 @@ macro_rules! restricted {
             BlockPlaceEvent,
             InventoryClickEvent,
             InventoryDragEvent,
-            InventoryCreativeEvent,
             CraftItemEvent,
             PlayerDropItemEvent,
             PlayerPickupArrowEvent,
@@ -122,6 +121,7 @@ impl Plugin for PumpkinEssAuth {
         }
         listen!(
             DialogClickActionEvent,
+            InventoryCreativeEvent,
             EntityPickupItemEvent,
             PlayerCommandSendEvent,
             PlayerJoinEvent,
@@ -290,6 +290,33 @@ impl Gate {
         }
         let op = server.get_op_manager().is_op(player.get_id());
         self.0.lock().unwrap().set_operator(id, op);
+        let bare = command.split_whitespace().nth(1).is_none();
+        let enable = prefixed && verb == "2fa" && command.split_whitespace().skip(1).eq(["enable"]);
+        if (enable || bare && matches!(verb.as_str(), "login" | "l" | "register"))
+            && dialogs::supported(player)
+            && (prefixed || player.has_permission(commands::permission("pea")).await)
+        {
+            let open = {
+                let state = self.0.lock().unwrap();
+                if enable {
+                    state.signed_in(id)
+                        || state.factor_prompt(id) == Some(state::two_factor::ENROLL)
+                } else {
+                    !state.signed_in(id)
+                        && state.factor_prompt(id).is_none()
+                        && state.prompt(&player.get_name())
+                            == if verb == "register" {
+                                state::REGISTER
+                            } else {
+                                state::LOGIN
+                            }
+                }
+            };
+            if open {
+                self.open_form(player);
+                return;
+            }
+        }
         if verb == "2fa" {
             let args = command.split_whitespace().skip(1).collect::<Vec<_>>();
             let name = player.get_name();
@@ -491,6 +518,26 @@ macro_rules! restrict {
 }
 
 restricted!(restrict);
+
+impl EventHandler<InventoryCreativeEvent> for Gate {
+    async fn handle(&self, _: Server, handle: EventRef<'_, InventoryCreativeEvent>) {
+        let Ok(mut event) = handle.get() else { return };
+        let id = event.player.as_entity().get_id();
+        let blocked = {
+            let state = self.0.lock().unwrap();
+            !state.signed_in(id)
+                || (state.visuals.maps.contains_key(&id)
+                    && matches!(
+                        event.item_id.as_str(),
+                        "filled_map" | "minecraft:filled_map"
+                    ))
+        };
+        if blocked && !event.cancelled {
+            event.cancelled = true;
+            let _ = handle.set(event);
+        }
+    }
+}
 
 impl EventHandler<BlockBreakEvent> for Gate {
     async fn handle(&self, _: Server, handle: EventRef<'_, BlockBreakEvent>) {

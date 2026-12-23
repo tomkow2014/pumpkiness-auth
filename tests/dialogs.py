@@ -22,9 +22,14 @@ class Client(disconnect.Client):
             self.pixels = data[14:]
             assert len(self.pixels) == 128 * 128
             events.put("map" if any(self.pixels) else "erased")
+        elif kind == 111 and data == bytes([0, 0]):
+            events.put("hotbar cleared")
+        elif kind == 99 and data == bytes([0]):
+            events.put("cursor cleared")
         elif kind == 111 and data[0] == 40:
             events.put("empty" if data == bytes([40, 0]) else "preview")
-        elif kind == 125:
+        elif kind == 125 and self.name == "Tester":
+            assert b"[Open]" not in data
             assert b"otpauth://" not in data and b"Copy all codes" not in data
         super().play(kind, data, events)
 
@@ -47,15 +52,16 @@ def run(root):
     password = "test-only-123"
     with start(root) as (port, _, _), connect(port) as (bot, events):
         expect(events, "Register with")
-        def open_form():
-            bot.command("pea dialog")
+        def open_form(command="pea dialog"):
+            bot.command(command)
             expect(events, "form")
-        open_form()
+        open_form("register")
         bot.click("register", value=password, repeat=password)
         expect(events, "Registered and signed in")
-        open_form()
+        open_form("pea 2fa enable")
         bot.click("enable", value=password)
         expect(events, "form")
+        assert b"#97C19E" in bot.form and b"#D98B8B" in bot.form
         key = re.search(rb"secret=([A-Z2-7]{32})", bot.form)[1]
         bot.click("map")
         expect(events, "map")
@@ -78,7 +84,7 @@ def run(root):
         expect(events, "empty")
         bot.command("logout")
         expect(events, "Signed out")
-        open_form()
+        open_form("login")
         bot.click("login", value=password)
         expect(events, "form")
         bot.click("recover", value=codes[0].decode())
@@ -87,9 +93,20 @@ def run(root):
             expect(queue, "Register with")
             other.command("register test-only-456 test-only-456")
             expect(queue, "Registered and signed in")
+            other.command("pea 2fa enable test-only-456")
+            expect(queue, "Open QR setup")
             other.command("pea dialog")
             expect(queue, "form")
-            other.click("enable", value="test-only-456")
+            other.click("map")
+            expect(queue, "preview")
+            started = time.monotonic()
+            time.sleep(15)
+            expect(queue, "erased")
+            assert 29 <= time.monotonic() - started < 35
+            expect(queue, "hotbar cleared")
+            expect(queue, "empty")
+            expect(queue, "cursor cleared")
+            other.command("pea 2fa enable")
             expect(queue, "form")
             other.click("cancel")
             expect(queue, "Setup cancelled")
