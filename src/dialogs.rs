@@ -33,7 +33,7 @@ pub fn supported(player: &Player) -> bool {
 
 fn button(label: &str, action: Value) -> Value {
     let color = match label {
-        "Verify" | "Register" | "Sign in" | "Start setup" => "#97C19E",
+        "Change password" | "Verify" | "Register" | "Sign in" | "Start setup" => "#97C19E",
         "Cancel setup" => "#D98B8B",
         _ => "#D8C092",
     };
@@ -66,6 +66,15 @@ fn input(key: &str, label: &str, max: u32) -> Value {
 
 impl Gate {
     pub fn open_form(&self, player: &Player) {
+        self.show_form(player, false);
+    }
+
+    pub fn password_form(&self, player: &Player) {
+        self.show_form(player, true);
+    }
+
+    fn show_form(&self, player: &Player, change: bool) {
+        self.end_map(player);
         if !supported(player) {
             self.tell(player, "Use the chat commands on this client.", false);
             return;
@@ -84,7 +93,25 @@ impl Gate {
         let mut state = self.0.lock().unwrap();
         let cfg = &state.config.two_factor;
         let pending = state.factor_prompt(id);
-        let (title, body, fields, actions) = if let Some(setup) = state
+        let (title, body, fields, actions) = if change {
+            if !state.signed_in(id) {
+                return;
+            }
+            let mut fields = vec![
+                input("value", "Current password", 100),
+                input("new", "New password", 100),
+                input("repeat", "Repeat new password", 100),
+            ];
+            if cfg.enabled && state.enrolled(&name) {
+                fields.push(input("code", "Authenticator code", 6));
+            }
+            (
+                "Change password",
+                "Choose a unique password. Typed text is visible.",
+                fields,
+                vec![submit("Change password", "change")],
+            )
+        } else if let Some(setup) = state
             .factors
             .setups
             .get(&id)
@@ -93,7 +120,7 @@ impl Gate {
             let (key, uri) = factor::setup(&setup.secret, &cfg.issuer, &name);
             (
                 "Connect your authenticator",
-                "Scan the map or copy the key. Reopen with /pea dialog to enter the six digits from your app.",
+                "Scan the map or copy the key, then enter the six digits from your app.",
                 vec![input("value", "Authenticator code", 6)],
                 vec![
                     submit("Verify", "confirm"),
@@ -202,9 +229,17 @@ impl Gate {
     }
 }
 
-// Accept only the two bounded string fields our dialogs produce. No arbitrary
+#[derive(Debug, PartialEq)]
+struct Fields<'a> {
+    value: &'a str,
+    repeat: Option<&'a str>,
+    new: Option<&'a str>,
+    code: Option<&'a str>,
+}
+
+// Accept only the bounded string fields our dialogs produce. No arbitrary
 // NBT trees or client-provided command names enter the command dispatcher.
-fn fields(mut data: &[u8]) -> Option<(&str, Option<&str>)> {
+fn fields(mut data: &[u8]) -> Option<Fields<'_>> {
     fn string<'a>(data: &mut &'a [u8]) -> Option<&'a str> {
         let (len, rest) = data.split_first_chunk::<2>()?;
         let (s, rest) = rest.split_at_checked(u16::from_be_bytes(*len) as usize)?;
@@ -219,7 +254,7 @@ fn fields(mut data: &[u8]) -> Option<(&str, Option<&str>)> {
         data = &data[1..];
     }
     data = data.strip_prefix(&[10])?;
-    let (mut first, mut repeat) = (None, None);
+    let (mut first, mut repeat, mut new, mut code) = (None, None, None, None);
     while let Some(rest) = data.strip_prefix(&[8]) {
         data = rest;
         let key = string(&mut data)?;
@@ -229,6 +264,8 @@ fn fields(mut data: &[u8]) -> Option<(&str, Option<&str>)> {
         }
         match key {
             "value" if first.is_none() => first = Some(value),
+            "new" if new.is_none() => new = Some(value),
+            "code" if code.is_none() => code = Some(value),
             "repeat" if repeat.is_none() => repeat = Some(value),
             _ => return None,
         }
@@ -236,7 +273,12 @@ fn fields(mut data: &[u8]) -> Option<(&str, Option<&str>)> {
     if data != [0] {
         return None;
     }
-    Some((first?, repeat))
+    Some(Fields {
+        value: first?,
+        repeat,
+        new,
+        code,
+    })
 }
 
 impl EventHandler<DialogClickActionEvent> for Gate {
@@ -285,7 +327,13 @@ impl EventHandler<DialogClickActionEvent> for Gate {
             self.show_map(player);
             return;
         }
-        let Some((value, repeat)) = payload.as_deref().and_then(fields) else {
+        let Some(Fields {
+            value,
+            repeat,
+            new,
+            code,
+        }) = payload.as_deref().and_then(fields)
+        else {
             self.tell(
                 player,
                 "Fill in the fields without spaces. Reopen with /pea dialog.",
@@ -293,6 +341,29 @@ impl EventHandler<DialogClickActionEvent> for Gate {
             );
             return;
         };
+        if verb == "change" {
+            let (Some(new), Some(repeat)) = (new, repeat) else {
+                return;
+            };
+            if new != repeat {
+                self.tell(
+                    player,
+                    "Passwords do not match. Try /changepassword again.",
+                    true,
+                );
+                return;
+            }
+            let mut command = format!("changepassword {value} {new}");
+            if let Some(code) = code {
+                command.push(' ');
+                command.push_str(code);
+            }
+            self.process(&server, player, &command, true, true).await;
+            return;
+        }
+        if new.is_some() || code.is_some() {
+            return;
+        }
         let command = match (verb, repeat) {
             ("register", Some(other)) => format!("register {value} {other}"),
             ("login", None) => format!("login {value}"),
@@ -307,6 +378,7 @@ impl EventHandler<DialogClickActionEvent> for Gate {
 
 // Protocol 778. A private high map ID, never allocated in the world.
 // The client sees the preview only while its real offhand is empty.
+pub const SCAN_SECONDS: u64 = 30;
 const MAP_ID: [u8; 4] = [0x80, 0x80, 0x80, 1];
 fn pixels(uri: &str) -> Option<Vec<u8>> {
     let qr = QrCode::encode_binary(uri.as_bytes(), QrCodeEcc::Medium).ok()?;
@@ -346,6 +418,7 @@ impl Gate {
         let Some(setup) = state.factors.setups.get(&id).filter(|s| s.until > now) else {
             return;
         };
+        let until = setup.until.min(now + Duration::from_secs(SCAN_SECONDS));
         let (_, uri) = factor::setup(
             &setup.secret,
             &state.config.two_factor.issuer,
@@ -356,20 +429,16 @@ impl Gate {
             self.tell(player, "Use the manual setup key in /pea dialog.", true);
             return;
         };
-        self.0
-            .lock()
-            .unwrap()
-            .visuals
-            .maps
-            .insert(id, now + Duration::from_secs(30));
+        self.0.lock().unwrap().visuals.maps.insert(id, until);
         java.send_raw_packet(53, &patch(&data));
         // Offhand, count 1, filled_map (1262), one added component, map_id (49).
         let mut slot = vec![40, 1, 0xee, 9, 1, 0, 49];
         slot.extend(MAP_ID);
         java.send_raw_packet(111, &slot);
+        self.render_bar(player, now, true);
         player.send_system_message(
             crate::feedback::message(
-                "Scan the map within 30s. Use /pea dialog to enter the code.",
+                "Scan the map. Setup reopens automatically, or use /pea dialog now.",
                 false,
             )
             .click_run_command("/pea dialog"),
@@ -379,15 +448,28 @@ impl Gate {
 
     pub fn refresh_map(&self, player: &Player, now: Instant) {
         let id = player.as_entity().get_id();
-        let mut state = self.0.lock().unwrap();
-        let Some(until) = state.visuals.maps.get(&id) else {
-            return;
+        let reopen = {
+            let state = self.0.lock().unwrap();
+            let Some(until) = state.visuals.maps.get(&id) else {
+                return;
+            };
+            let active = state.factors.setups.get(&id).is_some_and(|s| s.until > now)
+                && !state.expired(id, now);
+            if active && now < *until {
+                return;
+            }
+            active
         };
-        if now < *until && state.factors.setups.get(&id).is_some_and(|s| s.until > now) {
-            return;
+        if self.end_map(player) && reopen {
+            self.open_form(player);
         }
-        state.visuals.maps.remove(&id);
-        drop(state);
+    }
+
+    pub fn end_map(&self, player: &Player) -> bool {
+        let id = player.as_entity().get_id();
+        if self.0.lock().unwrap().visuals.maps.remove(&id).is_none() {
+            return false;
+        }
         if let Some(java) = player.as_java() {
             java.send_raw_packet(53, &patch(&[0; 128 * 128]));
             // The client may have moved the preview. Pumpkin's delta sync
@@ -403,13 +485,23 @@ impl Gate {
                 java.send_raw_packet(99, &[0]);
             }
         }
+        self.render_bar(player, Instant::now(), true);
+        true
     }
 }
 
 #[test]
 fn only_bounded_text_fields_are_valid() {
     let valid = b"\x0a\x08\x00\x05value\x00\x03123\x00";
-    assert_eq!(fields(valid), Some(("123", None)));
+    assert_eq!(
+        fields(valid),
+        Some(Fields {
+            value: "123",
+            repeat: None,
+            new: None,
+            code: None
+        })
+    );
     for n in 0..valid.len() {
         assert!(fields(&valid[..n]).is_none());
     }

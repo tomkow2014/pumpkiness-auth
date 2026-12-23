@@ -65,7 +65,7 @@ def check(root, enabled):
 
         for cmd, syntax in [("unregister", "/unregister <password>"),
                             ("pea 2fa disable", "/pea 2fa disable <password> <code>"),
-                            ("pea changepassword", "/pea changepassword <old> <new>")]:
+                            ("pea changepassword old", "/pea changepassword <old> <new>")]:
             packet = check_chat(cmd, "Usage: " + syntax, b"gray", b"#D8C092")
             assert syntax.encode() in packet
         check_chat("login", "You are already signed in.", b"#D98B8B")

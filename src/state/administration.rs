@@ -26,6 +26,18 @@ impl State {
         if !self.config.timeouts.boss_bar {
             return None;
         }
+        if let Some(until) = self.visuals.maps.get(&id) {
+            let end = self
+                .deadlines
+                .get(&id)
+                .map_or(until, |deadline| deadline.min(until));
+            let left = end.checked_duration_since(now)?;
+            return Some((
+                false,
+                left,
+                (left.as_secs_f32() / crate::dialogs::SCAN_SECONDS as f32).min(1.0),
+            ));
+        }
         let (login, total) = *self.waiting.get(&id)?;
         let left = self.deadlines.get(&id)?.checked_duration_since(now)?;
         Some((login, left, (left.as_secs_f32() / total as f32).min(1.0)))

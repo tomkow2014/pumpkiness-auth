@@ -292,15 +292,24 @@ impl Gate {
         self.0.lock().unwrap().set_operator(id, op);
         let bare = command.split_whitespace().nth(1).is_none();
         let enable = prefixed && verb == "2fa" && command.split_whitespace().skip(1).eq(["enable"]);
-        if (enable || bare && matches!(verb.as_str(), "login" | "l" | "register"))
+        if (enable
+            || bare
+                && matches!(
+                    verb.as_str(),
+                    "login" | "l" | "register" | "changepassword" | "2fa"
+                ))
             && dialogs::supported(player)
             && (prefixed || player.has_permission(commands::permission("pea")).await)
         {
             let open = {
                 let state = self.0.lock().unwrap();
-                if enable {
+                if verb == "changepassword" {
+                    state.signed_in(id)
+                } else if enable {
                     state.signed_in(id)
                         || state.factor_prompt(id) == Some(state::two_factor::ENROLL)
+                } else if verb == "2fa" {
+                    state.factor_prompt(id).is_some()
                 } else {
                     !state.signed_in(id)
                         && state.factor_prompt(id).is_none()
@@ -313,7 +322,11 @@ impl Gate {
                 }
             };
             if open {
-                self.open_form(player);
+                if verb == "changepassword" {
+                    self.password_form(player);
+                } else {
+                    self.open_form(player);
+                }
                 return;
             }
         }
@@ -330,9 +343,6 @@ impl Gate {
                 let reply = state.two_factor(id, &name, &args, Instant::now());
                 if reply.is_ok() && matches!(args.first(), Some(&"enable" | &"cancel")) {
                     state.visuals.forms.remove(&id);
-                    if let Some(until) = state.visuals.maps.get_mut(&id) {
-                        *until = Instant::now();
-                    }
                 }
                 (pending, reply)
             };
@@ -343,6 +353,20 @@ impl Gate {
                         && !self.restore(server, player, registered).await
                     {
                         return;
+                    }
+                    if matches!(args.first(), Some(&"enable" | &"cancel" | &"confirm")) {
+                        self.end_map(player);
+                    }
+                    if let state::two_factor::Reply::Codes(_, replaced) = &reply {
+                        self.tell(
+                            player,
+                            if *replaced {
+                                "Recovery codes regenerated. Previous codes are invalid."
+                            } else {
+                                "2FA enabled."
+                            },
+                            false,
+                        );
                     }
                     if !dialog || !self.visual_reply(player, &reply) {
                         self.factor_reply(player, reply);

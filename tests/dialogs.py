@@ -1,5 +1,6 @@
 """Run with uv run --with zxing-cpp --with pillow python -B tests/dialogs.py."""
 import re
+from uuid import UUID
 import shutil
 import tempfile
 import time
@@ -14,6 +15,14 @@ from two_factor import code
 
 class Client(disconnect.Client):
     def play(self, kind, data, events):
+        if data.startswith(UUID("8b622a5f-ce30-4b51-9db3-bd63bea4a681").bytes):
+            if data[16] == 0 and b"Scan QR code" in data:
+                assert b"30s" in data and b"#B7BABE" in data
+                events.put("scan started")
+            if data[16] == 4 and data[17] == 2:
+                events.put("scan warning")
+            if data[16] == 1:
+                events.put("bar removed")
         if kind == 144:
             assert data.startswith(b"\0\x0a") and b"minecraft:multi_action" in data
             self.form = data
@@ -69,7 +78,12 @@ def run(root):
         image = Image.frombytes("L", (128,128), bytes(255 if p==34 else 0 for p in bot.pixels))
         result = zxingcpp.read_barcode(image.resize((512,512), Image.Resampling.NEAREST))
         assert result and result.text.encode() in bot.form and key in result.text.encode()
-        open_form()
+        expect(events, "scan started")
+        bot.command("pea dialog")
+        expect(events, "erased")
+        expect(events, "empty")
+        expect(events, "bar removed")
+        expect(events, "form")
         stale = bot.form
         open_form()
         current = bot.form
@@ -77,16 +91,16 @@ def run(root):
         bot.click("cancel")
         bot.form = current
         bot.click("confirm", value=code(key, int(time.time())//30))
+        expect(events, "2FA enabled.")
         expect(events, "form")
         codes = re.findall(rb"[A-Z2-7]{6}(?:-[A-Z2-7]{6}){3}", bot.form)
         assert len(set(codes)) == 8 and b"Copy all codes" in bot.form
-        expect(events, "erased")
-        expect(events, "empty")
         bot.command("logout")
         expect(events, "Signed out")
         open_form("login")
         bot.click("login", value=password)
         expect(events, "form")
+        open_form("2fa")
         bot.click("recover", value=codes[0].decode())
         expect(events, "Signed in.")
         with connect(port, "Sam") as (other, queue):
@@ -99,20 +113,36 @@ def run(root):
             expect(queue, "form")
             other.click("map")
             expect(queue, "preview")
+            expect(queue, "scan started")
             started = time.monotonic()
             time.sleep(15)
+            expect(queue, "scan warning")
             expect(queue, "erased")
             assert 29 <= time.monotonic() - started < 35
             expect(queue, "hotbar cleared")
             expect(queue, "empty")
             expect(queue, "cursor cleared")
-            other.command("pea 2fa enable")
+            expect(queue, "bar removed")
             expect(queue, "form")
+            assert b"Verify" in other.form
             other.click("cancel")
             expect(queue, "Setup cancelled")
             other.command("pea dialog")
             expect(queue, "form")
             assert b"Start setup" in other.form and b"otpauth://" not in other.form
+            other.command("pea changepassword")
+            expect(queue, "form")
+            assert b"Authenticator code" not in other.form
+            other.click("change", value="test-only-456", new="test-only-789", repeat="test-only-789")
+            expect(queue, "Password changed.")
+        open_form("changepassword")
+        assert b"Authenticator code" in bot.form
+        bot.click("change", value=password, new="test-only-567", repeat="wrong")
+        expect(events, "Passwords do not match")
+        open_form("changepassword")
+        bot.click("change", value=password, new="test-only-567", repeat="test-only-567",
+                  code=code(key, int(time.time())//30 + 1))
+        expect(events, "Password changed.")
     logs = (root/"logs/latest.log").read_bytes()
     assert all(secret not in logs for secret in [key, password.encode(), *codes])
 

@@ -31,12 +31,15 @@ block changes, interactions, item drops and inventory events to cancel them.
 
 ## Java authentication dialogs
 
-On Java 26.4, run `/register`, `/login` (or `/l`) or `/pea 2fa enable` without
-arguments to open the corresponding form. Supply arguments to use chat
-instead. Use `/pea dialog` to reopen the current step.
-The screen follows your current step, including registration, password login,
-authenticator verification and recovery. Commands remain available on every
-client. The dialog uses the same permission as `/pea`.
+On Java 26.4, run `/register`, `/login` (or `/l`), `/changepassword` or
+`/pea 2fa enable` without arguments to open the corresponding form. When
+login requires a second factor, `/2fa` opens the verification or enrollment
+screen. After sign-in it shows your status. Use `/pea dialog` to reopen the
+current login or setup step. Dialogs use the same permission as `/pea`.
+Commands with arguments remain available on every client.
+
+The password change form asks for your current password, the new password
+twice and, when required, a fresh authenticator code.
 
 **Passwords are visible while typing.** Avoid using the form while sharing
 your screen. Dialog submissions use private custom actions and never need
@@ -46,11 +49,12 @@ observe packets and events. Keep packet logging off for sensitive data.
 To enroll after signing in, use `/2fa` and click **[Set up authenticator]**.
 Confirm your password, then choose **Show QR map** with an empty offhand.
 The server generates the QR code locally and sends the preview only to you.
-It lasts up to 30 seconds. During the preview, creative inventory updates
-that would place a filled map are blocked to keep the preview temporary. You can
-also copy the setup key or link. Reopen `/pea dialog` to enter your six digits.
+The bossbar counts down the 30-second preview. When it ends, the verification
+screen reopens if setup is still active. Use `/pea dialog` to finish scanning
+early. Creative inventory updates that would place a filled map are blocked
+during the preview. You can also copy the setup key or link.
 
-After confirming in the dialog, use **Copy all codes** before closing the
+After verification, chat confirms that 2FA is enabled. Use **Copy all codes** before closing the
 recovery screen. The codes appear once, outside chat. Command-based setup
 continues to offer the chat copy buttons. Protect your clipboard and avoid
 sharing screenshots of the map or codes.
@@ -249,7 +253,7 @@ cargo test --locked --release
 2. For a standalone offline Java server, set `online_mode = false` in the
    existing `[networking.java]` section of `pumpkin.toml`. Keep access private
    during setup. Approve `fs.write.data` when loading the plugin.
-3. Verify `Loaded pumpkinessauth (0.12.5)` and test the login gate before
+3. Verify `Loaded pumpkinessauth (0.12.6)` and test the login gate before
    allowing players in. Have trusted players claim existing names first,
    especially staff. Anyone who connects first can claim an unregistered name.
 
@@ -430,6 +434,7 @@ no_permission = "You must be signed in and have permission to do that."
 timeout = "Authentication timed out. Please reconnect."
 factor_bar = "Two-factor authentication • {seconds}s"
 enroll_bar = "Set up 2FA • {seconds}s"
+scan_bar = "Scan QR code • {seconds}s"
 factor_prompt = "Enter your authenticator code with /2fa <code>."
 enroll_prompt = "2FA required. Use /pea 2fa enable <password> to set up your authenticator."
 factor_enabled = "2FA enabled."
