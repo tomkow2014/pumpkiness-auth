@@ -444,7 +444,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-ess-auth"
-version = "0.12.7"
+version = "0.12.8"
 dependencies = [
  "chacha20poly1305",
  "data-encoding",

@@ -14,8 +14,15 @@ pub struct Challenge {
     forced: bool,
     pub registered: bool,
 }
+#[derive(Default, Clone, Copy)]
+pub struct Access {
+    pub op: bool,
+    pub require_2fa: bool,
+    pub disable_sessions: bool,
+}
+
 pub struct Factors {
-    pub operators: HashSet<u32>,
+    pub access: HashMap<u32, Access>,
     pub setups: HashMap<u32, Setup>,
     pub pending: HashMap<u32, Challenge>,
     pub resets: HashMap<Option<u32>, (String, Instant)>,
@@ -40,7 +47,7 @@ impl Factors {
             }
         }
         Ok(Self {
-            operators: HashSet::new(),
+            access: HashMap::new(),
             setups: HashMap::new(),
             pending: HashMap::new(),
             resets: HashMap::new(),
@@ -69,12 +76,9 @@ pub enum Reply {
 }
 
 impl State {
-    pub fn set_operator(&mut self, id: u32, op: bool) {
-        if op {
-            self.factors.operators.insert(id);
-        } else {
-            self.factors.operators.remove(&id);
-        }
+    fn operator(&self, id: u32) -> bool {
+        self.config.administration.use_native_ops
+            && self.factors.access.get(&id).is_some_and(|a| a.op)
     }
     pub fn enrolled(&self, name: &str) -> bool {
         self.lookup(name)
@@ -85,7 +89,8 @@ impl State {
         cfg.enabled
             && (a.require_factor
                 || cfg.require_all
-                || (cfg.require_operators && self.factors.operators.contains(&id)))
+                || self.factors.access.get(&id).is_some_and(|a| a.require_2fa)
+                || (cfg.require_operators && self.operator(id)))
     }
     pub(super) fn session_seconds(&self, name: &str) -> u32 {
         if self.config.two_factor.enabled && self.enrolled(name) {
@@ -98,7 +103,15 @@ impl State {
         let Some(a) = self.accounts.get(name) else {
             return false;
         };
-        let op = self.factors.operators.contains(&id);
+        if self
+            .factors
+            .access
+            .get(&id)
+            .is_some_and(|a| a.disable_sessions)
+        {
+            return false;
+        }
+        let op = self.operator(id);
         if self.config.two_factor.enabled && a.factor.is_some() {
             !op || self.config.two_factor.sessions.allow_operators
         } else {
@@ -561,7 +574,7 @@ mod tests {
         let mut s = State::load(dir.clone()).unwrap();
         let now = Instant::now();
         let ip = Some("192.0.2.1".parse().unwrap());
-        s.set_operator(1, true);
+        s.factors.access.entry(1).or_default().op = true;
         s.authenticate(
             1,
             "Alex",
@@ -621,7 +634,19 @@ mod tests {
         s.two_factor(3, "Alex", &[&next], now).unwrap();
         s.leave(3, "Alex", ip, now);
         assert!(s.reconnects.contains_key("Alex"));
-        s.set_operator(4, true);
+        s.factors.access.entry(4).or_default().op = true;
+        assert!(!s.may_resume(4, "Alex"));
+        s.config.administration.use_native_ops = false;
+        assert!(s.may_resume(4, "Alex"));
+        assert!(!s.required(4, &s.accounts["Alex"]));
+        let access = s.factors.access.get_mut(&4).unwrap();
+        access.disable_sessions = true;
+        access.require_2fa = true;
+        assert!(s.required(4, &s.accounts["Alex"]));
+        assert!(!s.may_resume(4, "Alex"));
+        s.config.two_factor.enabled = false;
+        assert!(!s.required(4, &s.accounts["Alex"]));
+        assert!(!s.may_resume(4, "Alex"));
         s.connect(4, "Alex", "id", ip, now);
         assert!(!s.signed_in(4));
         fs::remove_dir_all(dir).unwrap();

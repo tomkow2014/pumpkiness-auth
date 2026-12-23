@@ -214,8 +214,8 @@ pub async fn admin(
     if !valid {
         return Err(usage());
     }
-    if matches!(verb, "unlock" | "unlockip") {
-        return gate.0.lock().unwrap().unlock(name, verb == "unlockip");
+    if verb == "unlockip" {
+        return gate.0.lock().unwrap().unlock(name, true);
     }
     let target = server
         .get_all_players()
@@ -224,12 +224,14 @@ pub async fn admin(
     let online = target
         .as_ref()
         .map(|p| (p.as_entity().get_id(), uuid::to_string(p.get_id())));
+    if actor.is_some() && !matches!(verb, "info" | "forcelogout") {
+        gate.check_protected(server, name, target.as_ref()).await?;
+    }
+    if verb == "unlock" {
+        return gate.0.lock().unwrap().unlock(name, false);
+    }
     if let Some(player) = &target {
-        let op = server.get_op_manager().is_op(player.get_id());
-        gate.0
-            .lock()
-            .unwrap()
-            .set_operator(player.as_entity().get_id(), op);
+        gate.refresh_access(server, player).await;
     }
     if matches!(verb, "reset2fa" | "require2fa" | "unrequire2fa") {
         let ops = server.get_op_manager().list_ops();
@@ -238,6 +240,7 @@ pub async fn admin(
             let mut state = gate.0.lock().unwrap();
             if verb == "reset2fa"
                 && actor.is_some()
+                && state.config.administration.use_native_ops
                 && state
                     .config
                     .two_factor
@@ -338,18 +341,23 @@ pub async fn unregister(
     removal: Removal,
     input: &str,
 ) -> Result<String, String> {
+    if matches!(removal, Removal::Player { .. }) {
+        gate.check_protected(server, name, target).await?;
+    }
     let ops = server.get_op_manager().list_ops();
     let id = target.map(|p| p.as_entity().get_id());
     let live_uuid = target.map(|p| uuid::to_string(p.get_id()));
     {
         let mut state = gate.0.lock().unwrap();
         let bound = state.account_uuid(name);
-        if ops.iter().any(|op| {
-            let uuid = uuid::to_string(op.uuid);
-            op.name.eq_ignore_ascii_case(name)
-                || bound == Some(uuid.as_str())
-                || live_uuid.as_deref() == Some(uuid.as_str())
-        }) {
+        if state.config.administration.use_native_ops
+            && ops.iter().any(|op| {
+                let uuid = uuid::to_string(op.uuid);
+                op.name.eq_ignore_ascii_case(name)
+                    || bound == Some(uuid.as_str())
+                    || live_uuid.as_deref() == Some(uuid.as_str())
+            })
+        {
             return Err("Remove operator status before deleting this account.".into());
         }
         if !state.unregister(
@@ -494,6 +502,14 @@ impl CommandHandler for Handler {
 }
 
 pub async fn register(context: &Context, gate: &Gate) -> Result<(), String> {
+    for (node, description) in crate::security::NODES {
+        context.register_permission(&Permission {
+            node: node.into(),
+            description: description.into(),
+            default: PermissionDefault::Deny,
+            children: vec![],
+        })?;
+    }
     let handler = |verb, argument| Handler {
         gate: gate.clone(),
         verb,

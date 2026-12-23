@@ -6,6 +6,7 @@ mod feedback;
 mod limits;
 
 mod protection;
+mod security;
 mod state;
 
 use pumpkin_plugin_api::{
@@ -172,11 +173,7 @@ impl EventHandler<PlayerJoinEvent> for Gate {
             .lock()
             .unwrap()
             .set_address(event.player.as_entity().get_id(), address);
-        let op = server.get_op_manager().is_op(event.player.get_id());
-        self.0
-            .lock()
-            .unwrap()
-            .set_operator(event.player.as_entity().get_id(), op);
+        self.refresh_access(&server, &event.player).await;
         let ip = address;
         let prompt = self.0.lock().unwrap().connect(
             event.player.as_entity().get_id(),
@@ -288,8 +285,7 @@ impl Gate {
                 return;
             }
         }
-        let op = server.get_op_manager().is_op(player.get_id());
-        self.0.lock().unwrap().set_operator(id, op);
+        self.refresh_access(server, player).await;
         let bare = command.split_whitespace().nth(1).is_none();
         let enable = prefixed && verb == "2fa" && command.split_whitespace().skip(1).eq(["enable"]);
         if (enable

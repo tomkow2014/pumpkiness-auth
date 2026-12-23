@@ -149,19 +149,19 @@ impl State {
         // Missing settings during a manual reload should not reset a live server.
         fs::metadata(&path)?;
         let config = Config::load(&path)?;
-        if config.two_factor != self.config.two_factor {
+        let policy_changed = config.two_factor != self.config.two_factor
+            || config.administration.use_native_ops != self.config.administration.use_native_ops;
+        if policy_changed {
             self.factors.setups.clear();
             self.factors.resets.clear();
         }
-        if config.two_factor != self.config.two_factor
+        if policy_changed
             || config.sessions.reconnect_seconds != self.config.sessions.reconnect_seconds
             || config.sessions.allow_operators != self.config.sessions.allow_operators
         {
             self.reconnects.clear();
             for session in self.sessions.values_mut() {
-                if config.two_factor != self.config.two_factor
-                    || matches!(session, Session::Restored(_))
-                {
+                if policy_changed || matches!(session, Session::Restored(_)) {
                     *session = Session::NonResumable;
                 }
             }
@@ -195,7 +195,7 @@ impl State {
         self.verifying.remove(&entity);
         self.visuals.maps.remove(&entity);
         let can_resume = self.may_resume(entity, name);
-        self.factors.operators.remove(&entity);
+        self.factors.access.remove(&entity);
         self.bars.remove(&entity);
         self.addresses.remove(&entity);
         self.kicks.remove(&entity);
@@ -518,6 +518,7 @@ impl State {
             self.challenge(entity, name, verified.is_none(), false, Instant::now());
             return Ok(());
         }
+        self.factors.clear(entity);
         if verified.is_some() {
             self.activity.logins += 1;
         }

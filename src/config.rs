@@ -19,11 +19,22 @@ pub struct Config {
     pub two_factor: TwoFactor,
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Administration {
+    pub use_native_ops: bool,
     pub show_ips: bool,
     pub allow_unregister: bool,
+}
+
+impl Default for Administration {
+    fn default() -> Self {
+        Self {
+            use_native_ops: true,
+            show_ips: false,
+            allow_unregister: false,
+        }
+    }
 }
 
 impl Config {
@@ -128,6 +139,9 @@ fn commented(input: &str) -> String {
                 }
                 ("two_factor.administration", "operator_reset_console_only") => {
                     "Only the server console can reset an operator’s 2FA"
+                }
+                ("administration", "use_native_ops") => {
+                    "Apply OP-specific login and account protections alongside security permissions"
                 }
                 ("administration", "show_ips") => {
                     "Record last login IP and show addresses in /pea info"
@@ -358,7 +372,10 @@ impl Config {
             ));
         }
         let f = &config.two_factor;
-        if f.enabled && !f.allow_enrollment && (f.require_all || f.require_operators) {
+        if f.enabled
+            && !f.allow_enrollment
+            && (f.require_all || (config.administration.use_native_ops && f.require_operators))
+        {
             return Err(io::Error::other(
                 "Enable two_factor.allow_enrollment before requiring enrollment",
             ));

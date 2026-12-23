@@ -174,11 +174,6 @@ Repeated reconnects keep the original deadline. Expiry affects the next
 reconnect and does not interrupt play. Operators need to sign in by default. Enable
 `sessions.allow_operators` to let them resume under the same rules.
 
-The operator settings use Pumpkin’s OP list. Giving a player an admin
-permission or group does not make them an operator. To require 2FA for
-an individual without granting OP, use `/pea require2fa <player>` with
-2FA and enrollment enabled.
-
 Sessions stay in memory and disappear on restart. Logging out, changing
 or resetting a password, or joining with a mismatched address or UUID
 invalidates the session. Forced login does not create a reconnect session.
@@ -188,6 +183,30 @@ Someone sharing your public IP could reconnect under your name during this
 window. Use `/logout` before leaving a shared network. Set
 `sessions.reconnect_seconds` to `0` on untrusted shared networks or if a
 proxy hides the original client IP.
+
+## Security permissions
+
+Grant these nodes to the player or group being protected. All three default
+to denied. Admin command permissions control who can run a command.
+
+| Permission | Effect |
+| --- | --- |
+| `pumpkinessauth:security.require2fa` | Require enrollment at login when 2FA is enabled. Keep enrollment open for players who still need to set up a factor. |
+| `pumpkinessauth:security.disablesessions` | Require a fresh login on every connection, including for enrolled players. |
+| `pumpkinessauth:security.protected` | Reserve forced registration, forced login, admin password resets, account unlock, deletion and administrative 2FA changes for console. Blocks self-unregistration. Info and forced logout remain available to authorized staff. |
+
+For example, use `/pep group staff grant pumpkinessauth:security.require2fa`.
+Wildcard grants can also activate these restrictions. Removing an individual
+requirement with `/pea unrequire2fa` leaves group and permission rules intact.
+For offline protection, install the matching PumpkinEssPerms build. It checks
+current rules for the UUID bound to the account. Online checks use Pumpkin.
+
+By default, native OP protections apply alongside these grants. Set
+`administration.use_native_ops = false` to ignore OP status for enrollment,
+both reconnect policies, console-only OP factor resets and the OP deletion
+block. This leaves command permissions, temporary suspension of OP powers
+before login, global settings and individual account requirements intact.
+Grant the desired security nodes before switching this off.
 
 ## Administration
 
@@ -237,7 +256,7 @@ update the last password login.
 Self-service deletion requires `administration.allow_unregister = true`,
 the `pumpkinessauth:command.unregister` permission (allowed by default),
 a signed-in account and the current password. Both deletion flows refuse
-operator accounts. Confirmation belongs to the initiating player connection
+operator accounts by default. Confirmation belongs to the initiating player connection
 or console. Disconnecting, logging out, changing the password or reloading
 the configuration invalidates the request.
 
@@ -258,7 +277,7 @@ cargo test --locked --release
 2. For a standalone offline Java server, set `online_mode = false` in the
    existing `[networking.java]` section of `pumpkin.toml`. Keep access private
    during setup. Approve `fs.write.data` when loading the plugin.
-3. Verify `Loaded pumpkinessauth (0.12.7)` and test the login gate before
+3. Verify `Loaded pumpkinessauth (0.12.8)` and test the login gate before
    allowing players in. Have trusted players claim existing names first,
    especially staff. Anyone who connects first can claim an unregistered name.
 
@@ -292,6 +311,7 @@ outstanding reconnect tickets. Omitted settings use these defaults.
 
 ```toml
 [administration]
+use_native_ops = true
 show_ips = false
 allow_unregister = false  # Allow players to delete their login account. Minecraft player data stays intact.
 
@@ -510,6 +530,8 @@ After building, run `python3 -B tests/disconnect.py` from the auth directory
 in this workspace. It uses the shared Java bot and a temporary loopback
 server. It inspects saved player NBT before reconnecting, restarts the
 server and checks password and session restoration.
+
+Run `python3 -B tests/permissions.py` with a sibling PumpkinEssPerms release build to verify security grants and offline protection.
 
 Run `python3 -B tests/security.py` to exercise password rules, persisted
 lockouts and missing-database refusal on a disposable Java server.
