@@ -15,7 +15,7 @@ def check(root, enabled):
         (folder / "config.toml").write_text(
             "login_effects = {action_bar = false, particles = false, sound = false}\n"
         )
-    with start(root) as (port, _, _), connect(port) as (bot, events):
+    with start(root) as (port, console, logs), connect(port) as (bot, events):
         expect(events, "Register with")
         packets = []
         play = bot.play
@@ -37,8 +37,8 @@ def check(root, enabled):
             if greeting:
                 assert b"#97C19E" in chat
             else:
-                assert b"/login <password>" in chat and b"#85C7C1" in chat
-                assert b"#D8C092" not in chat
+                assert b"/login <password>" in chat and b"#D8C092" in chat
+                assert b"#85C7C1" not in chat
             # Ignore ambient sounds and particles unrelated to the greeting.
             effects = [kind for kind, data in packets
                        if kind == 90 or (kind == 49 and data.startswith(b"\x1b"))
@@ -50,6 +50,31 @@ def check(root, enabled):
                 assert bar.count(b"gray") == 2 and b"#D8C092" in bar and b"#85C7C1" not in bar
             else:
                 assert not effects, effects
+
+
+        def check_chat(command, text, *colors):
+            packets.clear()
+            bot.command(command)
+            expect(events, text)
+            packet = next(data for kind, data in packets if kind == 125 and mc.component(data) == text)
+            assert all(color in packet for color in colors), packet
+            assert b"#85C7C1" not in packet and b"#94BDDE" not in packet
+            if b"#D98B8B" not in colors:
+                assert b"#D98B8B" not in packet
+            return packet
+
+        for cmd, syntax in [("unregister", "/unregister <password>"),
+                            ("pea 2fa disable", "/pea 2fa disable <password> <code>"),
+                            ("pea changepassword", "/pea changepassword <old> <new>")]:
+            packet = check_chat(cmd, "Usage: " + syntax, b"gray", b"#D8C092")
+            assert syntax.encode() in packet
+        check_chat("login", "You are already signed in.", b"#D98B8B")
+        console("op Tester")
+        expect(logs, "operator")
+        check_chat("pea info", "Usage: /pea info <player>", b"gray", b"#D8C092")
+        check_chat("pea reload extra", "Usage: /pea reload", b"gray", b"#D8C092")
+        check_chat("pea info Tester", "Player: Tester", b"gray", b"#D8C092")
+        check_chat("pea reload", "PumpkinEssAuth configuration reloaded.", b"#97C19E")
 
 
 if __name__ == "__main__":

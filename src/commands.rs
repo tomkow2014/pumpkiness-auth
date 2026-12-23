@@ -65,17 +65,17 @@ pub fn factor_usage(prefixed: bool, args: &[&str]) -> Option<String> {
         if prefixed && args.len() == 1 + params.split_whitespace().count() {
             return None;
         }
-        let mut usage = format!("Use /pea 2fa {sub}");
+        let mut usage = format!("Usage: /pea 2fa {sub}");
         for arg in params.split_whitespace() {
             usage.push_str(&format!(" <{arg}>"));
         }
-        return Some(usage + ".");
+        return Some(usage);
     }
     if prefixed && !sub.bytes().all(|b| b.is_ascii_digit()) {
-        return Some("Use /pea 2fa status.".into());
+        return Some("Usage: /pea 2fa status".into());
     }
     (prefixed || args.len() != 1 || sub.len() != 6 || !sub.bytes().all(|b| b.is_ascii_digit()))
-        .then(|| "Use /2fa <code>.".into())
+        .then(|| "Usage: /2fa <code>".into())
 }
 
 const RELOAD: &str = "Reload the configuration";
@@ -123,8 +123,10 @@ pub fn privileged(verb: &str) -> bool {
 }
 
 pub async fn manage(gate: &Gate, player: &Player, verb: &str, extra: bool) {
-    if !matches!(verb, "help" | "reload") || extra {
-        gate.tell(player, "Use /pea help.", true);
+    if verb == "reload" && extra {
+        gate.tell(player, "Usage: /pea reload", true);
+    } else if verb != "reload" && (verb != "help" || extra) {
+        gate.tell(player, "Usage: /pea help", true);
     } else if verb == "help" {
         gate.tell(player, "PumpkinEssAuth", false);
         for (name, line) in help_lines() {
@@ -181,15 +183,32 @@ pub async fn admin(
     let now = Instant::now();
     if verb == "stats" {
         if !input.trim().is_empty() {
-            return Err("Use /pea stats.".into());
+            return Err("Usage: /pea stats".into());
         }
         return Ok(gate.0.lock().unwrap().stats(now));
     }
     let mut words = input.split_whitespace();
-    let name = words.next().ok_or("Specify the exact player name.")?;
+    let usage = || {
+        let mut line = format!("Usage: /pea {verb}");
+        if let Some((_, _, args)) = COMMANDS.iter().find(|(name, _, _)| *name == verb) {
+            for arg in args.split_whitespace() {
+                line.push_str(&format!(" <{arg}>"));
+            }
+        }
+        if matches!(verb, "reset2fa" | "forceunregister") {
+            line.push_str(" [confirm]");
+        }
+        line
+    };
+    let name = words.next().ok_or_else(usage)?;
     let args = words.collect::<Vec<_>>();
-    if matches!(verb, "unlock" | "unlockip" | "info") && !args.is_empty() {
-        return Err("Specify one account or address.".into());
+    let valid = match verb {
+        "forcechangepassword" | "forceregister" => args.len() == 1,
+        "reset2fa" | "forceunregister" => matches!(args.as_slice(), [] | ["confirm"]),
+        _ => args.is_empty(),
+    };
+    if !valid {
+        return Err(usage());
     }
     if matches!(verb, "unlock" | "unlockip") {
         return gate.0.lock().unwrap().unlock(name, verb == "unlockip");
@@ -273,9 +292,6 @@ pub async fn admin(
             && gate.0.lock().unwrap().enrolled(name)
         {
             return Err("Additional permission required to remove a 2FA account.".into());
-        }
-        if !matches!(args.as_slice(), [] | ["confirm"]) {
-            return Err("Use /pea forceunregister <player> [confirm].".into());
         }
         return unregister(
             gate,
@@ -592,7 +608,7 @@ fn factor_usage_is_specific_and_management_requires_pea() {
         args.extend(params.split_whitespace());
         assert_eq!(factor_usage(true, &args), None);
         let expected = factor_usage(false, &args).unwrap();
-        assert!(expected.starts_with(&format!("Use /pea 2fa {name}")));
+        assert!(expected.starts_with(&format!("Usage: /pea 2fa {name}")));
         assert!(!expected.contains(','));
         args.push("extra");
         assert_eq!(
@@ -604,6 +620,6 @@ fn factor_usage_is_specific_and_management_requires_pea() {
     assert_eq!(factor_usage(false, &[]), None);
     assert_eq!(
         factor_usage(false, &["12345"]).as_deref(),
-        Some("Use /2fa <code>.")
+        Some("Usage: /2fa <code>")
     );
 }

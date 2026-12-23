@@ -267,7 +267,7 @@ impl State {
             }
         } else {
             if input.is_empty() {
-                return Err("Use /unregister <password>.".into());
+                return Err("Usage: /unregister <password>".into());
             }
             let mut words = input.split_whitespace();
             let password = words.next().ok_or("Specify your password.")?;

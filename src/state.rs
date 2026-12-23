@@ -604,7 +604,7 @@ impl State {
             }
             _ => {
                 return Err(format!(
-                    "Use /pea {verb} <player> {}",
+                    "Usage: /pea {verb} <player> {}",
                     if matches!(verb, "forceregister" | "forcechangepassword") {
                         "<password>"
                     } else {
@@ -666,7 +666,7 @@ impl State {
                     self.join(entity, name, now);
                     Ok(Action::Done("Signed out. Use /login <password>."))
                 }
-                ("logout", _) => Err("Use /logout.".into()),
+                ("logout", _) => Err("Usage: /logout".into()),
                 ("changepassword", [old, new, ..]) => {
                     self.sensitive(entity, name, &args[2..], now)?;
                     self.change(name, Some(old), new, now)?;
@@ -674,7 +674,7 @@ impl State {
                     self.sessions.insert(entity, Session::NonResumable);
                     Ok(Action::Done("Password changed."))
                 }
-                ("changepassword", _) => Err("Use /changepassword <old> <new>.".into()),
+                ("changepassword", _) => Err("Usage: /changepassword <old> <new>".into()),
                 _ => Err("You are already signed in.".into()),
             };
         }
@@ -726,6 +726,8 @@ impl State {
                     password,
                 }))
             }
+            ("register", _, None) => Err("Usage: /register <password> <confirm>".into()),
+            ("login" | "l", _, Some(_)) => Err(format!("Usage: /{verb} <password>")),
             _ => Err(self.prompt(name).into()),
         }
     }

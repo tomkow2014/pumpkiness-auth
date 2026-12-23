@@ -46,14 +46,16 @@ def run(root):
     with start(root) as (port, console, logs), connect(port) as (bot, events):
         defaults = config.read_text().split("[two_factor]\n", 1)[1].split("[administration]", 1)[0]
         assert defaults.startswith("enabled = false  #")
-        assert all("  #" in line for line in defaults.splitlines() if " = " in line)
+        plain = {line.split()[0] for line in defaults.splitlines() if " = " in line and "  #" not in line}
+        assert plain == {"allow_recovery_codes", "recovery_code_count", "setup_timeout_seconds",
+                         "login_timeout_seconds", "limit", "cooldown_seconds", "reconnect_seconds"}
         expect(events, "Register with")
         bot.command("register test-only-123 test-only-123")
         expect(events, "Registered and signed in")
         bot.command("2fa enable test-only-123")
-        expect(events, "Use /pea 2fa enable <password>.")
+        expect(events, "Usage: /pea 2fa enable <password>")
         bot.command("pea 2fa disable test-only-123")
-        expect(events, "Use /pea 2fa disable <password> <code>.")
+        expect(events, "Usage: /pea 2fa disable <password> <code>")
         bot.command("pea 2fa enable test-only-123")
         expect(events, "2FA is disabled")
         assert not (directory / "master.key").exists()
@@ -92,11 +94,11 @@ def run(root):
             bot.command("2fa " + code(key, step+1))
             expect(events, "already used")
             bot.command("2fa recover " + recovery)
-            expect(events, "Use /pea 2fa recover <code>.")
+            expect(events, "Usage: /pea 2fa recover <code>")
             bot.command("pea 2fa recover")
-            expect(events, "Use /pea 2fa recover <code>.")
+            expect(events, "Usage: /pea 2fa recover <code>")
             bot.command("2fa abc")
-            expect(events, "Use /2fa <code>.")
+            expect(events, "Usage: /2fa <code>")
             bot.command("pea 2fa recover " + recovery)
             expect(events, "Signed in.")
             bot.command("2fa")

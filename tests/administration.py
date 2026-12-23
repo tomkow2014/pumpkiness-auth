@@ -72,7 +72,7 @@ registered = "Account ready."
             console("pea info Tester")
             expect(logs, "Registration IP: 127.0.0.1")
             bot.command("pea unregister")
-            expect(events, "Use /pea unregister <password>")
+            expect(events, "Usage: /pea unregister <password>")
             bot.command("pea unregister test-only-123")
             expect(events, "/pea unregister confirm")
             bot.command("pea unregister confirm")

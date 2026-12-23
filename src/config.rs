@@ -120,27 +120,6 @@ fn commented(input: &str) -> String {
                 ("two_factor", "require_operators") => {
                     "Require operators to enroll even when require_all is false"
                 }
-                ("two_factor", "allow_recovery_codes") => {
-                    "Issue and accept single-use backup codes for login"
-                }
-                ("two_factor", "recovery_code_count") => {
-                    "Codes issued at setup or regeneration (1–32)"
-                }
-                ("two_factor", "setup_timeout_seconds") => {
-                    "Seconds to confirm setup before the setup key expires"
-                }
-                ("two_factor", "login_timeout_seconds") => {
-                    "Seconds to enter a code after password verification"
-                }
-                ("two_factor.failed_attempts", "limit") => {
-                    "Failed code attempts per account before a 2FA lockout"
-                }
-                ("two_factor.failed_attempts", "cooldown_seconds") => {
-                    "Seconds the account must wait before trying another code"
-                }
-                ("two_factor.sessions", "reconnect_seconds") => {
-                    "Seconds to rejoin from the same IP without signing in again (0 = off)"
-                }
                 ("two_factor.sessions", "allow_operators") => {
                     "Allow operators to skip login on reconnect"
                 }

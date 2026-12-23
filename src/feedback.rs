@@ -7,11 +7,9 @@ use pumpkin_plugin_api::{
     text::TextComponent,
 };
 
-// PumpkinEss utility, teleport, economy, home and error accents.
+// PumpkinEss highlight, success and error accents.
 const GOLD: (u8, u8, u8) = (216, 192, 146);
-const TEAL: (u8, u8, u8) = (133, 199, 193);
 const GREEN: (u8, u8, u8) = (151, 193, 158);
-const BLUE: (u8, u8, u8) = (148, 189, 222);
 const RED: (u8, u8, u8) = (217, 139, 139);
 
 fn accent(text: &str, (r, g, b): (u8, u8, u8)) -> TextComponent {
@@ -29,29 +27,49 @@ pub fn message(text: &str, error: bool) -> TextComponent {
     let plain = |s: &str| {
         if error { accent(s, RED) } else { gray(s) }
     };
-    let (mut out, body) = match text.split_once(": ") {
-        Some((name, rest)) if !error => (accent(name, BLUE).add_child(plain(": ")), rest),
-        _ => (plain(""), text),
-    };
-    let mut rest = body;
+    if let Some(syntax) = text.strip_prefix("Usage: ") {
+        return gray("Usage: ").add_child(accent(syntax, GOLD));
+    }
+    if let Some((syntax, description)) = text.split_once(" — ")
+        && syntax.starts_with('/')
+    {
+        return accent(syntax, GOLD).add_child(gray(&format!(" — {description}")));
+    }
+    let mut out = plain("");
+    let mut rest = text;
     if !error {
         let status = [
-            "Registered and signed in",
-            "Signed in",
-            "Password changed",
-            "Account deleted",
-            "2FA enabled",
-            "Recovery codes regenerated",
-            "Account unlocked",
-            "Address unlocked",
-            "Account registered",
-            "Password reset",
-            "Welcome back",
-            "Reconnect session revoked",
+            "Registered and signed in.",
+            "Signed in.",
+            "Signed out.",
+            "Password changed.",
+            "Account deleted.",
+            "2FA enabled.",
+            "2FA disabled.",
+            "2FA settings updated.",
+            "Setup cancelled.",
+            "Recovery codes regenerated.",
+            "Account unlocked.",
+            "Address unlocked.",
+            "Account registered.",
+            "Password reset.",
+            "Welcome back!",
+            "Reconnect session revoked.",
+            "PumpkinEssAuth configuration reloaded.",
+            "Signed in by an administrator.",
+            "Signed out by an administrator.",
         ];
-        if let Some(label) = status.into_iter().find(|label| body.starts_with(label)) {
+        // Account details and statistics use the same label/value order as /whois.
+        if let Some((label, value)) = text.split_once(": ") {
+            if !status.iter().any(|prefix| value.starts_with(prefix)) && !value.contains(" /") {
+                return gray(&format!("{label}: ")).add_child(accent(value, GOLD));
+            }
+            out = accent(label, GOLD).add_child(gray(": "));
+            rest = value;
+        }
+        if let Some(label) = status.into_iter().find(|label| rest.starts_with(label)) {
             out = out.add_child(accent(label, GREEN));
-            rest = &body[label.len()..];
+            rest = &rest[label.len()..];
         }
     }
     // Only format usage strings produced by the server, never command input.
@@ -73,7 +91,12 @@ pub fn message(text: &str, error: bool) -> TextComponent {
         {
             end += close + 1;
         }
-        out = out.add_child(accent(&rest[..end], TEAL));
+        if let Some((command, _)) = rest.split_once(" confirm.")
+            && !command.contains('.')
+        {
+            end = command.len() + " confirm".len();
+        }
+        out = out.add_child(accent(&rest[..end], GOLD));
         rest = &rest[end..];
     }
     if rest.is_empty() {
@@ -85,13 +108,13 @@ pub fn message(text: &str, error: bool) -> TextComponent {
 
 pub fn shared_accounts(player: &Player, names: &[String]) {
     for chunk in names.chunks(8) {
-        let mut line = accent("Registration IP shared with", BLUE).add_child(gray(": "));
+        let mut line = gray("Registration IP shared with: ");
         for (index, name) in chunk.iter().enumerate() {
             if index > 0 {
                 line = line.add_child(gray(", "));
             }
             line =
-                line.add_child(accent(name, TEAL).click_run_command(&format!("/pea info {name}")));
+                line.add_child(accent(name, GOLD).click_run_command(&format!("/pea info {name}")));
         }
         player.send_system_message(line, false);
     }
@@ -237,7 +260,7 @@ impl crate::Gate {
 impl crate::Gate {
     pub fn factor_reply(&self, player: &Player, reply: crate::state::two_factor::Reply) {
         use crate::state::two_factor::Reply;
-        let copy = |label: &str, value: &str| accent(label, TEAL).click_copy_to_clipboard(value);
+        let copy = |label: &str, value: &str| accent(label, GOLD).click_copy_to_clipboard(value);
         match reply {
             Reply::Message(msg) => self.tell(player, &msg, false),
             Reply::Setup(key, uri) => {

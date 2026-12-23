@@ -223,7 +223,7 @@ cargo test --locked --release
 2. For a standalone offline Java server, set `online_mode = false` in the
    existing `[networking.java]` section of `pumpkin.toml`. Keep access private
    during setup. Approve `fs.write.data` when loading the plugin.
-3. Verify `Loaded pumpkinessauth (0.12.2)` and test the login gate before
+3. Verify `Loaded pumpkinessauth (0.12.3)` and test the login gate before
    allowing players in. Have trusted players claim existing names first,
    especially staff. Anyone who connects first can claim an unregistered name.
 
@@ -262,17 +262,17 @@ allow_enrollment = false  # Allow new enrollments. Existing factors remain enfor
 issuer = "PumpkinEssAuth"  # Server name shown in the authenticator app
 require_all = false  # Require every account to enroll at login
 require_operators = false  # Require operators to enroll even when require_all is false
-allow_recovery_codes = true  # Issue and accept single-use backup codes for login
-recovery_code_count = 8  # Codes issued at setup or regeneration (1–32)
-setup_timeout_seconds = 300  # Seconds to confirm setup before the setup key expires
-login_timeout_seconds = 60  # Seconds to enter a code after password verification
+allow_recovery_codes = true
+recovery_code_count = 8
+setup_timeout_seconds = 300
+login_timeout_seconds = 60
 
 [two_factor.failed_attempts]
-limit = 3  # Failed code attempts per account before a 2FA lockout
-cooldown_seconds = 60  # Seconds the account must wait before trying another code
+limit = 3
+cooldown_seconds = 60
 
 [two_factor.sessions]
-reconnect_seconds = 120  # Seconds to rejoin from the same IP without signing in again (0 = off)
+reconnect_seconds = 120
 allow_operators = false  # Allow operators to skip login on reconnect
 allow_recovery_login = false  # Allow reconnects without signing in after using a recovery code
 

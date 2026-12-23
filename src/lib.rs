@@ -308,9 +308,9 @@ impl EventHandler<PlayerCommandPreprocessEvent> for Gate {
                 .map_or("", |(_, args)| args.trim());
             if input.is_empty() {
                 let usage = if prefixed {
-                    "Use /pea unregister <password>."
+                    "Usage: /pea unregister <password>"
                 } else {
-                    "Use /unregister <password>."
+                    "Usage: /unregister <password>"
                 };
                 self.tell(player, usage, true);
                 return;
@@ -393,7 +393,13 @@ impl EventHandler<PlayerCommandPreprocessEvent> for Gate {
                 }
                 self.tell(player, message, false)
             }
-            Err(message) => self.tell(player, &message, true),
+            Err(message) => {
+                if prefixed && let Some(syntax) = message.strip_prefix("Usage: /") {
+                    self.tell(player, &format!("Usage: /pea {syntax}"), true);
+                } else {
+                    self.tell(player, &message, true);
+                }
+            }
         }
     }
 }
