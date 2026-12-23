@@ -77,7 +77,7 @@ pub enum Reply {
 
 impl State {
     fn operator(&self, id: u32) -> bool {
-        self.config.administration.use_native_ops
+        !self.config.administration.ignore_native_ops
             && self.factors.access.get(&id).is_some_and(|a| a.op)
     }
     pub fn enrolled(&self, name: &str) -> bool {
@@ -636,7 +636,7 @@ mod tests {
         assert!(s.reconnects.contains_key("Alex"));
         s.factors.access.entry(4).or_default().op = true;
         assert!(!s.may_resume(4, "Alex"));
-        s.config.administration.use_native_ops = false;
+        s.config.administration.ignore_native_ops = true;
         assert!(s.may_resume(4, "Alex"));
         assert!(!s.required(4, &s.accounts["Alex"]));
         let access = s.factors.access.get_mut(&4).unwrap();

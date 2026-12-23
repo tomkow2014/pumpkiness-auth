@@ -30,7 +30,7 @@ def run(root):
         expect(events, "Signed out")
         admin.command("login test-only-123")
         expect(events, "2FA required")
-        config.write_text("[administration]\nuse_native_ops=false\n" + settings)
+        config.write_text("[administration]\nignore_native_ops=true\n" + settings)
         command("pea reload", "configuration reloaded")
         command("pea forcelogout Tester", "already signed out")
         command("pea forcelogin Tester", "Signed in by an administrator")

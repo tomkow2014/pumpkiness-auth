@@ -240,7 +240,7 @@ pub async fn admin(
             let mut state = gate.0.lock().unwrap();
             if verb == "reset2fa"
                 && actor.is_some()
-                && state.config.administration.use_native_ops
+                && !state.config.administration.ignore_native_ops
                 && state
                     .config
                     .two_factor
@@ -350,7 +350,7 @@ pub async fn unregister(
     {
         let mut state = gate.0.lock().unwrap();
         let bound = state.account_uuid(name);
-        if state.config.administration.use_native_ops
+        if !state.config.administration.ignore_native_ops
             && ops.iter().any(|op| {
                 let uuid = uuid::to_string(op.uuid);
                 op.name.eq_ignore_ascii_case(name)

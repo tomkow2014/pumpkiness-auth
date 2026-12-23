@@ -19,22 +19,12 @@ pub struct Config {
     pub two_factor: TwoFactor,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Administration {
-    pub use_native_ops: bool,
+    pub ignore_native_ops: bool,
     pub show_ips: bool,
     pub allow_unregister: bool,
-}
-
-impl Default for Administration {
-    fn default() -> Self {
-        Self {
-            use_native_ops: true,
-            show_ips: false,
-            allow_unregister: false,
-        }
-    }
 }
 
 impl Config {
@@ -140,8 +130,8 @@ fn commented(input: &str) -> String {
                 ("two_factor.administration", "operator_reset_console_only") => {
                     "Only the server console can reset an operator’s 2FA"
                 }
-                ("administration", "use_native_ops") => {
-                    "Apply OP-specific login and account protections alongside security permissions"
+                ("administration", "ignore_native_ops") => {
+                    "Ignore server OP status for 2FA requirements, 2FA resets, reconnects and account deletion"
                 }
                 ("administration", "show_ips") => {
                     "Record last login IP and show addresses in /pea info"
@@ -337,19 +327,22 @@ impl Config {
                 ));
             }
             let mut table: toml::Table = toml::from_str(&input).map_err(io::Error::other)?;
-            // 0.12.1 used an inverted master switch.
-            if let Some(f) = table
-                .get_mut("two_factor")
-                .and_then(toml::Value::as_table_mut)
-                && let Some(old) = f.remove("paused")
-            {
-                let paused = old
-                    .as_bool()
-                    .ok_or_else(|| io::Error::other("two_factor.paused must be a boolean"))?;
-                if f.insert("enabled".into(), (!paused).into()).is_some() {
-                    return Err(io::Error::other(
-                        "Remove two_factor.paused when using enabled",
-                    ));
+            // Earlier releases used the opposite polarity for these settings.
+            for (section, old, new) in [
+                ("two_factor", "paused", "enabled"),
+                ("administration", "use_native_ops", "ignore_native_ops"),
+            ] {
+                if let Some(settings) = table.get_mut(section).and_then(toml::Value::as_table_mut)
+                    && let Some(value) = settings.remove(old)
+                {
+                    let flag = value.as_bool().ok_or_else(|| {
+                        io::Error::other(format!("{section}.{old} must be a boolean"))
+                    })?;
+                    if settings.insert(new.into(), (!flag).into()).is_some() {
+                        return Err(io::Error::other(format!(
+                            "Remove {section}.{old} when using {new}"
+                        )));
+                    }
                 }
             }
             table.try_into().map_err(io::Error::other)?
@@ -374,7 +367,7 @@ impl Config {
         let f = &config.two_factor;
         if f.enabled
             && !f.allow_enrollment
-            && (f.require_all || (config.administration.use_native_ops && f.require_operators))
+            && (f.require_all || (!config.administration.ignore_native_ops && f.require_operators))
         {
             return Err(io::Error::other(
                 "Enable two_factor.allow_enrollment before requiring enrollment",
@@ -582,6 +575,27 @@ mod tests {
         Config::load(&path).unwrap();
         let defaults = Config::load(&path).unwrap();
         assert!(!defaults.two_factor.enabled && !defaults.two_factor.allow_enrollment);
+        assert!(!defaults.administration.ignore_native_ops);
+        for enabled in [true, false] {
+            fs::write(
+                &path,
+                format!("[administration]\nuse_native_ops = {enabled}"),
+            )
+            .unwrap();
+            assert_eq!(
+                Config::load(&path)
+                    .unwrap()
+                    .administration
+                    .ignore_native_ops,
+                !enabled
+            );
+        }
+        fs::write(
+            &path,
+            "[administration]\nuse_native_ops = true\nignore_native_ops = false",
+        )
+        .unwrap();
+        assert!(Config::load(&path).is_err());
         for paused in [true, false] {
             fs::write(&path, format!("[two_factor]\npaused = {paused}\n")).unwrap();
             assert_eq!(Config::load(&path).unwrap().two_factor.enabled, !paused);
