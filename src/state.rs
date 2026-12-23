@@ -166,6 +166,17 @@ impl State {
         }
         self.confirmations.clear();
         self.config = config;
+        if self.config.two_factor.paused {
+            // A pending challenge is not an authenticated session, even after a forced login.
+            let now = Instant::now();
+            for (id, _) in std::mem::take(&mut self.factors.pending) {
+                self.disconnect(id);
+                self.start_wait(id, true, now);
+                if let Some(bar) = self.bars.get_mut(&id) {
+                    *bar = u64::MAX;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -270,18 +281,22 @@ impl State {
 
     pub fn join(&mut self, entity: u32, name: &str, now: Instant) -> &'static str {
         self.disconnect(entity);
-        let seconds = if self.lookup(name).is_some() {
+        let registered = self.lookup(name).is_some();
+        self.start_wait(entity, registered, now);
+        self.prompt(name)
+    }
+
+    fn start_wait(&mut self, entity: u32, registered: bool, now: Instant) {
+        let seconds = if registered {
             self.config.timeouts.login_seconds
         } else {
             self.config.timeouts.register_seconds
         };
-        self.waiting
-            .insert(entity, (self.lookup(name).is_some(), seconds));
+        self.waiting.insert(entity, (registered, seconds));
         if seconds > 0 {
             self.deadlines
                 .insert(entity, now + Duration::from_secs(seconds.into()));
         }
-        self.prompt(name)
     }
 
     pub fn expired(&self, entity: u32, now: Instant) -> bool {
@@ -474,7 +489,8 @@ impl State {
         {
             return Err("Account changed. Please retry.".into());
         }
-        let challenge = account.factor.is_some() || self.required(entity, &account);
+        let challenge = (!self.config.two_factor.paused && account.factor.is_some())
+            || self.required(entity, &account);
         if verified.is_some() && !challenge {
             account.last_login = Some(administration::timestamp());
             account.last_ip = self

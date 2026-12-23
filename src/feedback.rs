@@ -65,6 +65,9 @@ pub fn message(text: &str, error: bool) -> TextComponent {
                 .take_while(u8::is_ascii_alphanumeric)
                 .count();
         }
+        if let Some(sub) = rest.strip_prefix("/pea 2fa ") {
+            end += 1 + sub.bytes().take_while(u8::is_ascii_alphanumeric).count();
+        }
         while rest[end..].starts_with(" <")
             && let Some(close) = rest[end..].find('>')
         {
@@ -232,16 +235,11 @@ impl crate::Gate {
 }
 
 impl crate::Gate {
-    pub fn factor_reply(
-        &self,
-        player: &Player,
-        prefix: &str,
-        reply: crate::state::two_factor::Reply,
-    ) {
+    pub fn factor_reply(&self, player: &Player, reply: crate::state::two_factor::Reply) {
         use crate::state::two_factor::Reply;
         let copy = |label: &str, value: &str| accent(label, TEAL).click_copy_to_clipboard(value);
         match reply {
-            Reply::Message(msg) => self.tell(player, &msg.replace("/2fa", prefix), false),
+            Reply::Message(msg) => self.tell(player, &msg, false),
             Reply::Setup(key, uri) => {
                 self.tell(
                     player,
@@ -264,7 +262,7 @@ impl crate::Gate {
                 self.tell(
                     player,
                     &format!(
-                        "{issuer} • {}\nVerify with {prefix} confirm <code> within {seconds}s.",
+                        "{issuer} • {}\nVerify with /pea 2fa confirm <code> within {seconds}s.",
                         player.get_name()
                     ),
                     false,

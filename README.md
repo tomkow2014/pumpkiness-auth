@@ -14,7 +14,7 @@ Runs independently of PumpkinEss and needs no external account service.
 | `/changepassword <old> <new>` | Verify your current password and save a new one while signed in. |
 | `/unregister <password>` | If enabled, request account deletion. Confirm with `/unregister confirm` within 30 seconds. |
 
-Player commands also accept the `/pea` prefix, including `/pea login <password>`
+The commands above also accept the `/pea` prefix, including `/pea login <password>`
 and `/pea l <password>`. The prefix uses `pumpkinessauth:command.pea`,
 allowed by default.
 
@@ -31,21 +31,34 @@ block changes, interactions, item drops and inventory events to cancel them.
 
 ## Two-factor authentication
 
-**Off by default.** To allow enrollment, set `enabled = true` in
-`[two_factor]` and run `/pea reload`. Existing enrolled accounts always
-need their second factor, even after new enrollment is disabled.
+**Off by default.** Set `allow_enrollment = true` under `[two_factor]` and
+run `/pea reload` to let players set up an authenticator. The old `enabled`
+setting still works as an alias for `allow_enrollment`. Use only one spelling.
+
+- To close enrollment while keeping existing accounts protected, set
+  `allow_enrollment = false` and leave `paused = false`.
+- To suspend both enrollment and enforcement, set `paused = true`. This
+  overrides individual and server requirements. Passwords alone now suffice
+  for login and sensitive commands. Ordinary reconnect rules apply.
+  Enrollments, recovery codes and requirements are preserved. Keep the
+  matching master key available even during a pause.
+- Run `/pea reload` after each change. A pause sends pending challenges
+  back to password login. Changing 2FA settings invalidates reconnect tickets.
+  Setting `paused = false` restores enforcement at the next login without
+  disconnecting players who are already signed in.
 
 ### Player commands
 
-Both `/2fa` and `/pea 2fa` work. Keep the setup key, setup link and recovery
+Use `/2fa` for status or login codes and `/pea 2fa` for management and recovery.
+Keep the setup key, setup link and recovery
 codes private. Anyone with the setup secret can generate the same codes.
 Use an encrypted connection and avoid recording chat or command history.
 
-1. Sign in, then run `/2fa enable <password>`. Copy the setup key into an
+1. Sign in, then run `/pea 2fa enable <password>`. Copy the setup key into an
    authenticator app, or import the setup link in an app that accepts
    `otpauth://` URIs. The plugin generates both locally.
-2. Enter `/2fa confirm <code>` with the six digits from your app. A setup
-   expires after five minutes by default. Use `/2fa cancel` to discard it.
+2. Enter `/pea 2fa confirm <code>` with the six digits from your app. A setup
+   expires after five minutes by default. Use `/pea 2fa cancel` to discard it.
 3. Save the eight recovery codes somewhere safe outside Minecraft. Click each
    code to copy it, or use **Copy all codes**. They are displayed only once.
 4. At the next password login, use `/2fa <code>`. If you just used the same
@@ -54,10 +67,10 @@ Use an encrypted connection and avoid recording chat or command history.
 
 | Command | Effect |
 | --- | --- |
-| `/2fa` or `/2fa status` | Show the next step or the current status and remaining recovery count. |
-| `/2fa recover <recovery-code>` | Use a single recovery code after the password. This leaves 2FA enabled. |
-| `/2fa regenerate <password> <code>` | Replace all recovery codes using a fresh authenticator code. |
-| `/2fa disable <password> <code>` | Remove optional 2FA using a fresh authenticator code. |
+| `/2fa` or `/pea 2fa status` | Show the next step or the current status and remaining recovery count. |
+| `/pea 2fa recover <recovery-code>` | Use a single recovery code after the password. This leaves 2FA enabled. |
+| `/pea 2fa regenerate <password> <code>` | Replace all recovery codes using a fresh authenticator code. |
+| `/pea 2fa disable <password> <code>` | Remove optional 2FA using a fresh authenticator code. |
 | `/changepassword <old> <new> <code>` | Change an enrolled account's password. |
 | `/unregister <password> <code>` | Request self-deletion when permitted. The existing confirmation still applies. |
 
@@ -209,7 +222,7 @@ cargo test --locked --release
 2. For a standalone offline Java server, set `online_mode = false` in the
    existing `[networking.java]` section of `pumpkin.toml`. Keep access private
    during setup. Approve `fs.write.data` when loading the plugin.
-3. Verify `Loaded pumpkinessauth (0.12.0)` and test the login gate before
+3. Verify `Loaded pumpkinessauth (0.12.1)` and test the login gate before
    allowing players in. Have trusted players claim existing names first,
    especially staff. Anyone who connects first can claim an unregistered name.
 
@@ -243,7 +256,8 @@ outstanding reconnect tickets. Omitted settings use these defaults.
 
 ```toml
 [two_factor]
-enabled = false  # Allow new enrollments. Existing factors remain enforced.
+paused = false  # Pause enrollment and enforcement without deleting stored factors
+allow_enrollment = false  # Allow new enrollments. Existing factors remain enforced unless paused.
 issuer = "PumpkinEssAuth"
 require_all = false
 require_operators = false
@@ -390,7 +404,7 @@ timeout = "Authentication timed out. Please reconnect."
 factor_bar = "Two-factor authentication • {seconds}s"
 enroll_bar = "Set up 2FA • {seconds}s"
 factor_prompt = "Enter your authenticator code with /2fa <code>."
-enroll_prompt = "2FA required. Use /2fa enable <password> to set up your authenticator."
+enroll_prompt = "2FA required. Use /pea 2fa enable <password> to set up your authenticator."
 factor_enabled = "2FA enabled."
 factor_disabled = "2FA disabled."
 login_bar = "Sign in • {seconds}s"

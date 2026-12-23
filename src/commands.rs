@@ -13,7 +13,7 @@ use pumpkin_plugin_api::{
 use std::time::Instant;
 
 const COMMANDS: &[(&str, &str, &str)] = &[
-    ("2fa", "Set up or verify an authenticator", "code"),
+    ("2fa", "Verify a login code or omit it for status", "code"),
     (
         "reset2fa",
         "Reset an authenticator with confirmation",
@@ -49,6 +49,35 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+const FACTOR_COMMANDS: &[(&str, &str)] = &[
+    ("enable", "password"),
+    ("confirm", "code"),
+    ("recover", "code"),
+    ("status", ""),
+    ("cancel", ""),
+    ("disable", "password code"),
+    ("regenerate", "password code"),
+];
+
+pub fn factor_usage(prefixed: bool, args: &[&str]) -> Option<String> {
+    let sub = *args.first()?;
+    if let Some(&(_, params)) = FACTOR_COMMANDS.iter().find(|&&(name, _)| name == sub) {
+        if prefixed && args.len() == 1 + params.split_whitespace().count() {
+            return None;
+        }
+        let mut usage = format!("Use /pea 2fa {sub}");
+        for arg in params.split_whitespace() {
+            usage.push_str(&format!(" <{arg}>"));
+        }
+        return Some(usage + ".");
+    }
+    if prefixed && !sub.bytes().all(|b| b.is_ascii_digit()) {
+        return Some("Use /pea 2fa status.".into());
+    }
+    (prefixed || args.len() != 1 || sub.len() != 6 || !sub.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| "Use /2fa <code>.".into())
+}
+
 const RELOAD: &str = "Reload the configuration";
 const RELOADED: &str = "PumpkinEssAuth configuration reloaded.";
 
@@ -73,6 +102,7 @@ fn help_lines() -> impl Iterator<Item = (&'static str, String)> {
             (verb, format!("{usage} — {description}"))
         })
         .chain([
+            ("2fa", "/pea 2fa — Manage your authenticator".into()),
             ("help", "/pea help — Show this help".into()),
             ("reload", format!("/pea reload — {RELOAD}")),
         ])
@@ -477,48 +507,32 @@ pub async fn register(context: &Context, gate: &Gate) -> Result<(), String> {
             continue;
         }
         if name == "2fa" {
-            let mut standalone =
-                Command::new(&["2fa".into()], description).execute(handler(name, ""));
+            let standalone = Command::new(&["2fa".into()], description).execute(handler(name, ""));
             let mut nested = CommandNode::literal(name).execute(handler(name, ""));
-            for (sub, params) in [
-                ("enable", "password"),
-                ("confirm", "code"),
-                ("recover", "code"),
-                ("status", ""),
-                ("cancel", ""),
-                ("disable", "password code"),
-                ("regenerate", "password code"),
-            ] {
-                let node = || {
-                    let mut literal = CommandNode::literal(sub);
-                    if params.is_empty() {
-                        return literal.execute(handler(name, ""));
-                    }
-                    let mut child = None;
-                    for arg in params.split_whitespace().rev() {
-                        let part = CommandNode::argument(
-                            arg,
-                            &ArgumentType::String(StringType::SingleWord),
-                        );
-                        child = Some(if let Some(last) = child {
-                            part.then(last)
-                        } else {
-                            part.execute(handler(name, params))
-                        });
-                    }
-                    literal = literal.then(child.unwrap());
-                    literal
-                };
-                standalone = standalone.then(node());
-                nested = nested.then(node());
+            for &(sub, params) in FACTOR_COMMANDS {
+                let mut literal = CommandNode::literal(sub);
+                if params.is_empty() {
+                    nested = nested.then(literal.execute(handler(name, "")));
+                    continue;
+                }
+                let mut child = None;
+                for arg in params.split_whitespace().rev() {
+                    let part =
+                        CommandNode::argument(arg, &ArgumentType::String(StringType::SingleWord));
+                    child = Some(if let Some(last) = child {
+                        part.then(last)
+                    } else {
+                        part.execute(handler(name, params))
+                    });
+                }
+                literal = literal.then(child.unwrap());
+                nested = nested.then(literal);
             }
-            let code = || {
-                CommandNode::argument("code", &ArgumentType::String(StringType::SingleWord))
-                    .execute(handler(name, "code"))
-            };
-            root = root.then(nested.then(code()));
+            let code = CommandNode::argument("code", &ArgumentType::String(StringType::SingleWord))
+                .execute(handler(name, "code"));
+            root = root.then(nested);
             context
-                .register_command(standalone.then(code()), permission)
+                .register_command(standalone.then(code), permission)
                 .await;
             continue;
         }
@@ -569,4 +583,27 @@ pub async fn register(context: &Context, gate: &Gate) -> Result<(), String> {
     }
     context.register_command(root, permission("pea")).await;
     Ok(())
+}
+
+#[test]
+fn factor_usage_is_specific_and_management_requires_pea() {
+    for &(name, params) in FACTOR_COMMANDS {
+        let mut args = vec![name];
+        args.extend(params.split_whitespace());
+        assert_eq!(factor_usage(true, &args), None);
+        let expected = factor_usage(false, &args).unwrap();
+        assert!(expected.starts_with(&format!("Use /pea 2fa {name}")));
+        assert!(!expected.contains(','));
+        args.push("extra");
+        assert_eq!(
+            factor_usage(true, &args).as_deref(),
+            Some(expected.as_str())
+        );
+    }
+    assert_eq!(factor_usage(false, &["012345"]), None);
+    assert_eq!(factor_usage(false, &[]), None);
+    assert_eq!(
+        factor_usage(false, &["12345"]).as_deref(),
+        Some("Use /2fa <code>.")
+    );
 }

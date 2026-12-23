@@ -2,11 +2,8 @@ use super::*;
 use crate::factor::{self, ERROR, Factor, Secret};
 use std::path::Path;
 
-const USAGE: &str = concat!(
-    "Use /2fa enable <password>, /2fa confirm <code>, /2fa cancel, ",
-    "/2fa status, /2fa disable <password> <code> or /2fa regenerate <password> <code>."
-);
-pub const ENROLL: &str = "2FA required. Use /2fa enable <password> to set up your authenticator.";
+pub const ENROLL: &str =
+    "2FA required. Use /pea 2fa enable <password> to set up your authenticator.";
 pub const VERIFY: &str = "Enter your authenticator code with /2fa <code>.";
 pub struct Setup {
     secret: Secret,
@@ -85,12 +82,13 @@ impl State {
     }
     pub(super) fn required(&self, id: u32, a: &Account) -> bool {
         let cfg = &self.config.two_factor;
-        a.require_factor
-            || cfg.require_all
-            || (cfg.require_operators && self.factors.operators.contains(&id))
+        !cfg.paused
+            && (a.require_factor
+                || cfg.require_all
+                || (cfg.require_operators && self.factors.operators.contains(&id)))
     }
     pub(super) fn session_seconds(&self, name: &str) -> u32 {
-        if self.enrolled(name) {
+        if !self.config.two_factor.paused && self.enrolled(name) {
             self.config.two_factor.sessions.reconnect_seconds
         } else {
             self.config.sessions.reconnect_seconds
@@ -101,7 +99,7 @@ impl State {
             return false;
         };
         let op = self.factors.operators.contains(&id);
-        if a.factor.is_some() {
+        if !self.config.two_factor.paused && a.factor.is_some() {
             !op || self.config.two_factor.sessions.allow_operators
         } else {
             !self.required(id, a) && (!op || self.config.sessions.allow_operators)
@@ -221,7 +219,7 @@ impl State {
         args: &[&str],
         now: Instant,
     ) -> Result<(), String> {
-        if !self.enrolled(name) {
+        if self.config.two_factor.paused || !self.enrolled(name) {
             return if args.is_empty() {
                 Ok(())
             } else {
@@ -308,6 +306,9 @@ impl State {
             return Err(self.prompt(name).into());
         }
         let a = self.accounts.get(name).ok_or("No account for that name.")?;
+        if self.config.two_factor.paused && !matches!(args, [] | ["status"]) {
+            return Err("2FA is paused on this server.".into());
+        }
         let enrolling = challenge.is_some_and(|p| p.enroll);
         match args {
             [] | ["status"] => {
@@ -321,7 +322,7 @@ impl State {
                 Ok(Reply::Message("Setup cancelled.".into()))
             }
             ["enable", password] if signed || enrolling => {
-                if !self.config.two_factor.enabled {
+                if !self.config.two_factor.allow_enrollment {
                     return Err("2FA enrollment is disabled.".into());
                 }
                 if a.factor.is_some() {
@@ -342,7 +343,7 @@ impl State {
                 Ok(Reply::Setup(key, uri))
             }
             ["confirm", code] if signed || enrolling => {
-                if !self.config.two_factor.enabled || a.factor.is_some() {
+                if !self.config.two_factor.allow_enrollment || a.factor.is_some() {
                     return Err("2FA setup unavailable.".into());
                 }
                 self.factors.locks.check(name, None, now)?;
@@ -351,7 +352,7 @@ impl State {
                     .setups
                     .get(&id)
                     .filter(|s| s.until > now)
-                    .ok_or("Start setup with /2fa enable <password>.")?;
+                    .ok_or("Start setup with /pea 2fa enable <password>.")?;
                 let Some(step) = factor::verify(&setup.secret, code, 0)? else {
                     return Err(self.failed_factor(name, now));
                 };
@@ -397,13 +398,22 @@ impl State {
                 }
                 Ok(Reply::Message(msg))
             }
-            _ => Err(self.factor_prompt(id).unwrap_or(USAGE).into()),
+            _ => Err(self
+                .factor_prompt(id)
+                .unwrap_or("You are already signed in.")
+                .into()),
         }
     }
 
     pub fn factor_info(&self, name: &str, id: Option<u32>, now: Instant) -> String {
         let a = &self.accounts[name];
-        let enabled = if a.factor.is_some() {
+        let enabled = if self.config.two_factor.paused {
+            if a.factor.is_some() {
+                "Paused (enrolled)"
+            } else {
+                "Paused"
+            }
+        } else if a.factor.is_some() {
             "Enabled"
         } else {
             "Disabled"
@@ -435,6 +445,9 @@ impl State {
         args: &[&str],
         now: Instant,
     ) -> Result<bool, String> {
+        if self.config.two_factor.paused {
+            return Err("2FA is paused on this server.".into());
+        }
         let mut a = self
             .accounts
             .get(name)
@@ -459,7 +472,7 @@ impl State {
                 a.factor = None;
             }
             ("require2fa", []) => {
-                if !self.config.two_factor.enabled {
+                if !self.config.two_factor.allow_enrollment {
                     return Err("Enable 2FA enrollment first.".into());
                 }
                 a.require_factor = true;
@@ -488,7 +501,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pea-optional-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         let mut s = State::load(dir.clone()).unwrap();
-        s.config.two_factor.enabled = true;
+        s.config.two_factor.allow_enrollment = true;
         s.config.failed_logins.hashes_per_second = 0;
         let now = Instant::now();
         let password = "test-only-123";

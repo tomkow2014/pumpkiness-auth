@@ -109,8 +109,11 @@ fn commented(input: &str) -> String {
                 }
                 ("password", "block_common_passwords") => "Reject passwords on the built-in list",
                 ("names", "block_case_variants") => "Treat Steve and steve as the same name",
-                ("two_factor", "enabled") => {
-                    "Allow new enrollments. Existing factors remain enforced."
+                ("two_factor", "paused") => {
+                    "Pause enrollment and enforcement without deleting stored factors"
+                }
+                ("two_factor", "allow_enrollment") => {
+                    "Allow new enrollments. Existing factors remain enforced unless paused."
                 }
                 ("administration", "show_ips") => {
                     "Record last login IP and show addresses in /pea info"
@@ -325,9 +328,9 @@ impl Config {
             ));
         }
         let f = &config.two_factor;
-        if !f.enabled && (f.require_all || f.require_operators) {
+        if !f.paused && !f.allow_enrollment && (f.require_all || f.require_operators) {
             return Err(io::Error::other(
-                "Enable two_factor.enabled before requiring enrollment",
+                "Enable two_factor.allow_enrollment before requiring enrollment",
             ));
         }
         if f.issuer.trim().is_empty()
@@ -423,7 +426,9 @@ impl Password {
 #[derive(Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct TwoFactor {
-    pub enabled: bool,
+    pub paused: bool,
+    #[serde(alias = "enabled")]
+    pub allow_enrollment: bool,
     pub issuer: String,
     pub require_all: bool,
     pub require_operators: bool,
@@ -438,7 +443,8 @@ pub struct TwoFactor {
 impl Default for TwoFactor {
     fn default() -> Self {
         Self {
-            enabled: false,
+            paused: false,
+            allow_enrollment: false,
             issuer: "PumpkinEssAuth".into(),
             require_all: false,
             require_operators: false,
@@ -546,7 +552,7 @@ mod tests {
         assert_eq!(migrated.sessions.reconnect_seconds, 90);
         fs::remove_file(legacy).unwrap();
         let input = fs::read_to_string(&path).unwrap();
-        assert!(!migrated.two_factor.enabled);
+        assert!(!migrated.two_factor.allow_enrollment);
         assert_eq!(input.matches("allow_operators = false").count(), 2);
         for field in ["[failed_logins]", "[protection]"] {
             assert_eq!(input.matches(field).count(), 1);

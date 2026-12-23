@@ -265,9 +265,12 @@ impl EventHandler<PlayerCommandPreprocessEvent> for Gate {
         let op = server.get_op_manager().is_op(player.get_id());
         self.0.lock().unwrap().set_operator(id, op);
         if verb == "2fa" {
-            let prefix = if prefixed { "/pea 2fa" } else { "/2fa" };
             let args = command.split_whitespace().skip(1).collect::<Vec<_>>();
             let name = player.get_name();
+            if let Some(usage) = commands::factor_usage(prefixed, &args) {
+                self.tell(player, &usage, true);
+                return;
+            }
             let (pending, result) = {
                 let mut state = self.0.lock().unwrap();
                 let pending = state.factors.pending.get(&id).map(|c| c.registered);
@@ -281,9 +284,9 @@ impl EventHandler<PlayerCommandPreprocessEvent> for Gate {
                     {
                         return;
                     }
-                    self.factor_reply(player, prefix, reply);
+                    self.factor_reply(player, reply);
                 }
-                Err(error) => self.tell(player, &error.replace("/2fa", prefix), true),
+                Err(error) => self.tell(player, &error, true),
             }
             return;
         }
@@ -378,11 +381,7 @@ impl EventHandler<PlayerCommandPreprocessEvent> for Gate {
             Ok(message) => {
                 if self.locked(player) && verb != "logout" {
                     self.update_bar(player, Instant::now());
-                    self.tell(
-                        player,
-                        &message.replace("/2fa", if prefixed { "/pea 2fa" } else { "/2fa" }),
-                        false,
-                    );
+                    self.tell(player, message, false);
                     return;
                 }
                 if verb == "logout" {
