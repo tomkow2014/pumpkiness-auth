@@ -174,6 +174,11 @@ Repeated reconnects keep the original deadline. Expiry affects the next
 reconnect and does not interrupt play. Operators need to sign in by default. Enable
 `sessions.allow_operators` to let them resume under the same rules.
 
+The operator settings use Pumpkin’s OP list. Giving a player an admin
+permission or group does not make them an operator. To require 2FA for
+an individual without granting OP, use `/pea require2fa <player>` with
+2FA and enrollment enabled.
+
 Sessions stay in memory and disappear on restart. Logging out, changing
 or resetting a password, or joining with a mismatched address or UUID
 invalidates the session. Forced login does not create a reconnect session.
@@ -253,7 +258,7 @@ cargo test --locked --release
 2. For a standalone offline Java server, set `online_mode = false` in the
    existing `[networking.java]` section of `pumpkin.toml`. Keep access private
    during setup. Approve `fs.write.data` when loading the plugin.
-3. Verify `Loaded pumpkinessauth (0.12.6)` and test the login gate before
+3. Verify `Loaded pumpkinessauth (0.12.7)` and test the login gate before
    allowing players in. Have trusted players claim existing names first,
    especially staff. Anyone who connects first can claim an unregistered name.
 

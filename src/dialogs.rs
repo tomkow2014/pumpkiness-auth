@@ -107,7 +107,7 @@ impl Gate {
             }
             (
                 "Change password",
-                "Choose a unique password. Typed text is visible.",
+                "Choose a unique password.",
                 fields,
                 vec![submit("Change password", "change")],
             )
@@ -157,21 +157,21 @@ impl Gate {
             }
             (
                 "Set up two-factor authentication",
-                "Confirm your password to connect an authenticator. Typed text is visible.",
+                "Confirm your password to connect an authenticator.",
                 vec![password()],
                 vec![submit("Start setup", "enable")],
             )
         } else if state.prompt(&name) == state::REGISTER {
             (
                 "Create your account",
-                "Choose a unique password. Typed text is visible.",
+                "Choose a unique password.",
                 vec![password(), input("repeat", "Repeat password", 100)],
                 vec![submit("Register", "register")],
             )
         } else {
             (
                 "Welcome back",
-                "Enter your password to sign in. Typed text is visible.",
+                "Enter your password to sign in.",
                 vec![password()],
                 vec![submit("Sign in", "login")],
             )

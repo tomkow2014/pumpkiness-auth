@@ -25,6 +25,7 @@ class Client(disconnect.Client):
                 events.put("bar removed")
         if kind == 144:
             assert data.startswith(b"\0\x0a") and b"minecraft:multi_action" in data
+            assert b"Typed text is visible" not in data
             self.form = data
             events.put("form")
         elif kind == 53 and data.startswith(b"\x80\x80\x80\x01"):
