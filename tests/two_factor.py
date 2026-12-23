@@ -44,7 +44,9 @@ def run(root):
     config = directory / "config.toml"
     accounts = directory / "accounts-v1.json"
     with start(root) as (port, console, logs), connect(port) as (bot, events):
-        defaults = config.read_text().split("[two_factor]\n", 1)[1].split("[administration]", 1)[0]
+        generated = config.read_text()
+        assert generated.index("[cooldowns]") < generated.index("[two_factor]")
+        defaults = generated.split("[two_factor]\n", 1)[1]
         assert defaults.startswith("enabled = false  #")
         plain = {line.split()[0] for line in defaults.splitlines() if " = " in line and "  #" not in line}
         assert plain == {"allow_recovery_codes", "recovery_code_count", "setup_timeout_seconds",

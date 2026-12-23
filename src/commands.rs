@@ -103,6 +103,10 @@ fn help_lines() -> impl Iterator<Item = (&'static str, String)> {
         })
         .chain([
             ("2fa", "/pea 2fa — Manage your authenticator".into()),
+            (
+                "dialog",
+                "/pea dialog — Open the authentication screen".into(),
+            ),
             ("help", "/pea help — Show this help".into()),
             ("reload", format!("/pea reload — {RELOAD}")),
         ])
@@ -497,6 +501,7 @@ pub async fn register(context: &Context, gate: &Gate) -> Result<(), String> {
     };
     let mut root = Command::new(&["pea".into()], "PumpkinEssAuth commands")
         .execute(handler("help", ""))
+        .then(CommandNode::literal("dialog").execute(handler("dialog", "")))
         .then(CommandNode::literal("help").execute(handler("help", "")))
         .then(CommandNode::literal("reload").execute(handler("reload", "")));
     for (name, description, argument) in COMMANDS.iter().copied().chain([

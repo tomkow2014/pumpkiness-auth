@@ -1,0 +1,405 @@
+// Java 26.4 (protocol 778). Pumpkin's structured dialog serializer is unfinished.
+// Encode network NBT directly so secrets never enter a console command.
+use crate::{
+    Gate, factor,
+    state::{
+        self,
+        two_factor::{ENROLL, Reply, VERIFY},
+    },
+};
+use pumpkin_plugin_api::{
+    Player, Server,
+    events::{DialogClickActionEvent, EventHandler, EventRef},
+    host::player::JavaMinecraftVersion,
+};
+use qrcodegen::{QrCode, QrCodeEcc};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
+
+#[derive(Default)]
+pub struct Visuals {
+    pub forms: HashMap<u32, Vec<String>>,
+    pub maps: HashMap<u32, Instant>,
+}
+
+pub fn supported(player: &Player) -> bool {
+    player
+        .as_java()
+        .is_some_and(|j| j.get_version() == JavaMinecraftVersion::V264)
+}
+
+fn button(label: &str, action: Value) -> Value {
+    json!({"label":{"text":label,"color":"#D8C092"},"width":145,"action":action})
+}
+
+fn screen(title: &str, body: &str, actions: Vec<Value>) -> Value {
+    json!({"type":"minecraft:multi_action", "title":{"text":title,"color":"#D8C092"},
+        "body":{"type":"minecraft:plain_message","contents":{"text":body,"color":"#AAAAAA"},"width":300},
+        "columns":actions.len().min(2),"actions":actions,"exit_action":{"label":"Close"},
+        "pause":false,"can_close_with_escape":true})
+}
+
+fn send(player: &Player, screen: Value) -> bool {
+    let Some(java) = player.as_java() else {
+        return false;
+    };
+    let Ok(bytes) = fastnbt::to_bytes_with_opts(&screen, fastnbt::SerOpts::network_nbt()) else {
+        return false;
+    };
+    let mut packet = vec![0]; // inline dialog, not a registry reference
+    packet.extend(bytes);
+    java.send_raw_packet(144, &packet);
+    true
+}
+
+fn input(key: &str, label: &str, max: u32) -> Value {
+    json!({"type":"minecraft:text","key":key,"label":label,"width":296,"max_length":max})
+}
+
+impl Gate {
+    pub fn open_form(&self, player: &Player) {
+        if !supported(player) {
+            self.tell(player, "Use the chat commands on this client.", false);
+            return;
+        }
+        let id = player.as_entity().get_id();
+        let name = player.get_name();
+        let Ok(nonce) = getrandom::u64() else { return };
+        let token = format!("pumpkinessauth:{nonce:016x}/");
+        let submit = |label, verb: &str| {
+            button(
+                label,
+                json!({"type":"minecraft:dynamic/custom","id":format!("{token}{verb}")}),
+            )
+        };
+        let password = || input("value", "Password", 100);
+        let mut state = self.0.lock().unwrap();
+        let cfg = &state.config.two_factor;
+        let pending = state.factor_prompt(id);
+        let (title, body, fields, actions) = if let Some(setup) = state
+            .factors
+            .setups
+            .get(&id)
+            .filter(|s| s.until > Instant::now())
+        {
+            let (key, uri) = factor::setup(&setup.secret, &cfg.issuer, &name);
+            (
+                "Connect your authenticator",
+                "Scan the map or copy the key. Reopen with /pea dialog to enter the six digits from your app.",
+                vec![input("value", "Authenticator code", 6)],
+                vec![
+                    submit("Verify", "confirm"),
+                    button(
+                        "Show QR map",
+                        json!({"type":"minecraft:custom","id":format!("{token}map")}),
+                    ),
+                    button(
+                        "Copy setup key",
+                        json!({"type":"minecraft:copy_to_clipboard","value":key}),
+                    ),
+                    button(
+                        "Copy setup link",
+                        json!({"type":"minecraft:copy_to_clipboard","value":uri}),
+                    ),
+                ],
+            )
+        } else if pending == Some(VERIFY) {
+            let mut actions = vec![submit("Sign in", "verify")];
+            if cfg.allow_recovery_codes {
+                actions.push(submit("Use recovery code", "recover"));
+            }
+            (
+                "Two-factor authentication",
+                "Enter your six-digit code, or use a single-use recovery code if available.",
+                vec![input("value", "Code", 32)],
+                actions,
+            )
+        } else if state.signed_in(id) || pending == Some(ENROLL) {
+            if !cfg.enabled || !cfg.allow_enrollment || state.enrolled(&name) {
+                drop(state);
+                self.tell(player, "No setup available. Check /2fa for status.", false);
+                return;
+            }
+            (
+                "Set up two-factor authentication",
+                "Confirm your password to connect an authenticator. Typed text is visible.",
+                vec![password()],
+                vec![submit("Start setup", "enable")],
+            )
+        } else if state.prompt(&name) == state::REGISTER {
+            (
+                "Create your account",
+                "Choose a unique password. Typed text is visible.",
+                vec![password(), input("repeat", "Repeat password", 100)],
+                vec![submit("Register", "register")],
+            )
+        } else {
+            (
+                "Welcome back",
+                "Enter your password to sign in. Typed text is visible.",
+                vec![password()],
+                vec![submit("Sign in", "login")],
+            )
+        };
+        // Keep only one-use action IDs, never a dialog containing setup secrets.
+        let mut allowed: Vec<String> = actions
+            .iter()
+            .filter_map(|a| a["action"]["id"].as_str().map(str::to_owned))
+            .collect();
+        let cancel = allowed.contains(&format!("{token}confirm"));
+        if cancel {
+            allowed.push(format!("{token}cancel"));
+        }
+        state.visuals.forms.insert(id, allowed);
+        drop(state);
+        let mut dialog = screen(title, body, actions);
+        dialog["inputs"] = json!(fields);
+        if cancel {
+            dialog["exit_action"] = button(
+                "Cancel setup",
+                json!({"type":"minecraft:custom","id":format!("{token}cancel")}),
+            );
+        }
+        if !send(player, dialog) {
+            self.tell(
+                player,
+                "Could not open the dialog. Use the chat commands.",
+                true,
+            );
+        }
+    }
+
+    pub fn visual_reply(&self, player: &Player, reply: &Reply) -> bool {
+        match reply {
+            Reply::Setup(..) => {
+                self.open_form(player);
+                true
+            }
+            Reply::Codes(codes, _) if !codes.is_empty() => {
+                let rows = codes.join("\n");
+                send(
+                    player,
+                    screen(
+                        "Save your recovery codes",
+                        &format!("Each code works once. Save these before closing.\n\n{rows}"),
+                        vec![button(
+                            "Copy all codes",
+                            json!({"type":"minecraft:copy_to_clipboard","value":codes.join("\n")}),
+                        )],
+                    ),
+                )
+            }
+            _ => false,
+        }
+    }
+}
+
+// Accept only the two bounded string fields our dialogs produce. No arbitrary
+// NBT trees or client-provided command names enter the command dispatcher.
+fn fields(mut data: &[u8]) -> Option<(&str, Option<&str>)> {
+    fn string<'a>(data: &mut &'a [u8]) -> Option<&'a str> {
+        let (len, rest) = data.split_first_chunk::<2>()?;
+        let (s, rest) = rest.split_at_checked(u16::from_be_bytes(*len) as usize)?;
+        *data = rest;
+        std::str::from_utf8(s).ok()
+    }
+    // Pumpkin consumes the first byte of the payload length as a presence flag.
+    if data.len() > 1024 {
+        return None;
+    }
+    if data.len() > 128 && data[0] as usize == (data.len() - 1) >> 7 {
+        data = &data[1..];
+    }
+    data = data.strip_prefix(&[10])?;
+    let (mut first, mut repeat) = (None, None);
+    while let Some(rest) = data.strip_prefix(&[8]) {
+        data = rest;
+        let key = string(&mut data)?;
+        let value = string(&mut data)?;
+        if value.is_empty() || value.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return None;
+        }
+        match key {
+            "value" if first.is_none() => first = Some(value),
+            "repeat" if repeat.is_none() => repeat = Some(value),
+            _ => return None,
+        }
+    }
+    if data != [0] {
+        return None;
+    }
+    Some((first?, repeat))
+}
+
+impl EventHandler<DialogClickActionEvent> for Gate {
+    async fn handle(&self, server: Server, handle: EventRef<'_, DialogClickActionEvent>) {
+        let Ok(mut event) = handle.get() else { return };
+        if event.cancelled || !event.id.starts_with("pumpkinessauth:") {
+            return;
+        }
+        let id = event.player.as_entity().get_id();
+        let payload = event.payload.take();
+        let action = event.id.clone();
+        event.cancelled = true;
+        if handle.set(event).is_err() {
+            return;
+        }
+        let Ok(event) = handle.get() else { return };
+        let player = &event.player;
+        if !supported(player)
+            || !player
+                .has_permission(crate::commands::permission("pea"))
+                .await
+        {
+            return;
+        }
+        {
+            let mut state = self.0.lock().unwrap();
+            if !state
+                .visuals
+                .forms
+                .get(&id)
+                .is_some_and(|ids| ids.contains(&action))
+            {
+                return;
+            }
+            state.visuals.forms.remove(&id);
+        }
+        let Some((_, verb)) = action.split_once('/') else {
+            return;
+        };
+        if verb == "cancel" {
+            self.process(&server, player, "2fa cancel", true, true)
+                .await;
+            return;
+        }
+        if verb == "map" {
+            self.show_map(player);
+            return;
+        }
+        let Some((value, repeat)) = payload.as_deref().and_then(fields) else {
+            self.tell(
+                player,
+                "Fill in the fields without spaces. Reopen with /pea dialog.",
+                true,
+            );
+            return;
+        };
+        let command = match (verb, repeat) {
+            ("register", Some(other)) => format!("register {value} {other}"),
+            ("login", None) => format!("login {value}"),
+            ("verify", None) => format!("2fa {value}"),
+            ("confirm" | "enable" | "recover", None) => format!("2fa {verb} {value}"),
+            _ => return,
+        };
+        self.process(&server, player, &command, verb != "verify", true)
+            .await;
+    }
+}
+
+// Protocol 778. A private high map ID, never allocated in the world.
+// The client sees the preview only while its real offhand is empty.
+const MAP_ID: [u8; 4] = [0x80, 0x80, 0x80, 1];
+fn pixels(uri: &str) -> Option<Vec<u8>> {
+    let qr = QrCode::encode_binary(uri.as_bytes(), QrCodeEcc::Medium).ok()?;
+    let side = qr.size() as usize;
+    let scale = 128 / (side + 8);
+    if scale == 0 {
+        return None;
+    }
+    let offset = (128 - side * scale) / 2;
+    let mut data = vec![34; 128 * 128];
+    for y in 0..side * scale {
+        for x in 0..side * scale {
+            if qr.get_module((x / scale) as i32, (y / scale) as i32) {
+                data[(offset + y) * 128 + offset + x] = 119;
+            }
+        }
+    }
+    Some(data)
+}
+fn patch(data: &[u8]) -> Vec<u8> {
+    let mut bytes = MAP_ID.to_vec();
+    // Scale, locked, no icons, 128x128 patch at (0,0), VarInt length.
+    bytes.extend([0, 1, 0, 128, 128, 0, 0, 0x80, 0x80, 1]);
+    bytes.extend(data);
+    bytes
+}
+impl Gate {
+    fn show_map(&self, player: &Player) {
+        let Some(java) = player.as_java() else { return };
+        let id = player.as_entity().get_id();
+        if player.get_inventory().get_off_hand().is_some() {
+            self.tell(player, "Empty your offhand, then reopen /pea dialog.", true);
+            return;
+        }
+        let now = Instant::now();
+        let state = self.0.lock().unwrap();
+        let Some(setup) = state.factors.setups.get(&id).filter(|s| s.until > now) else {
+            return;
+        };
+        let (_, uri) = factor::setup(
+            &setup.secret,
+            &state.config.two_factor.issuer,
+            &player.get_name(),
+        );
+        drop(state);
+        let Some(data) = pixels(&uri) else {
+            self.tell(player, "Use the manual setup key in /pea dialog.", true);
+            return;
+        };
+        self.0
+            .lock()
+            .unwrap()
+            .visuals
+            .maps
+            .insert(id, now + Duration::from_secs(30));
+        java.send_raw_packet(53, &patch(&data));
+        // Offhand, count 1, filled_map (1262), one added component, map_id (49).
+        let mut slot = vec![40, 1, 0xee, 9, 1, 0, 49];
+        slot.extend(MAP_ID);
+        java.send_raw_packet(111, &slot);
+        player.send_system_message(
+            crate::feedback::message(
+                "Scan the map within 30s. Use /pea dialog to enter the code.",
+                false,
+            )
+            .click_run_command("/pea dialog"),
+            false,
+        );
+    }
+
+    pub fn refresh_map(&self, player: &Player, now: Instant) {
+        let id = player.as_entity().get_id();
+        let mut state = self.0.lock().unwrap();
+        let Some(until) = state.visuals.maps.get(&id) else {
+            return;
+        };
+        if now < *until && state.factors.setups.get(&id).is_some_and(|s| s.until > now) {
+            return;
+        }
+        state.visuals.maps.remove(&id);
+        drop(state);
+        if let Some(java) = player.as_java() {
+            java.send_raw_packet(53, &patch(&[0; 128 * 128]));
+            if player.get_inventory().get_off_hand().is_none() {
+                java.send_raw_packet(111, &[40, 0]);
+            }
+        }
+    }
+}
+
+#[test]
+fn only_bounded_text_fields_are_valid() {
+    let valid = b"\x0a\x08\x00\x05value\x00\x03123\x00";
+    assert_eq!(fields(valid), Some(("123", None)));
+    for n in 0..valid.len() {
+        assert!(fields(&valid[..n]).is_none());
+    }
+    assert!(fields(b"\x0a\x08\x00\x05value\x00\x031 3\x00").is_none());
+    assert!(fields(&[10; 1025]).is_none());
+    assert!(fields(b"\x0a\x08\x00\x05value\x00\x011\x08\x00\x05value\x00\x012\x00").is_none());
+}

@@ -4,7 +4,6 @@ use std::{fs, io, path::Path};
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
-    pub two_factor: TwoFactor,
     pub administration: Administration,
     pub messages: std::collections::BTreeMap<String, String>,
     pub languages: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
@@ -17,6 +16,7 @@ pub struct Config {
     pub password: Password,
     pub timeouts: Timeouts,
     pub cooldowns: Cooldowns,
+    pub two_factor: TwoFactor,
 }
 
 #[derive(Default, Deserialize, Serialize)]

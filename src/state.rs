@@ -64,6 +64,7 @@ struct Reconnect {
 }
 
 pub struct State {
+    pub visuals: crate::dialogs::Visuals,
     pub factors: Factors,
     activity: Activity,
     confirmations: HashMap<Option<u32>, Confirmation>,
@@ -120,6 +121,7 @@ impl State {
             fs::write(marker, b"populated")?;
         }
         Ok(Self {
+            visuals: Default::default(),
             factors: Factors::load(&directory, &accounts)?,
             activity: Activity::default(),
             confirmations: HashMap::new(),
@@ -165,6 +167,7 @@ impl State {
             }
         }
         self.confirmations.clear();
+        self.visuals.forms.clear();
         self.config = config;
         if !self.config.two_factor.enabled {
             // A pending challenge is not an authenticated session, even after a forced login.
@@ -185,10 +188,12 @@ impl State {
     }
 
     pub fn leave(&mut self, entity: u32, name: &str, ip: Option<IpAddr>, now: Instant) {
+        self.visuals.forms.remove(&entity);
         self.factors.clear(entity);
         self.confirmations.remove(&Some(entity));
         self.waiting.remove(&entity);
         self.verifying.remove(&entity);
+        self.visuals.maps.remove(&entity);
         let can_resume = self.may_resume(entity, name);
         self.factors.operators.remove(&entity);
         self.bars.remove(&entity);
@@ -271,6 +276,7 @@ impl State {
     }
 
     pub fn disconnect(&mut self, entity: u32) {
+        self.visuals.forms.remove(&entity);
         self.factors.clear(entity);
         self.confirmations.remove(&Some(entity));
         self.waiting.remove(&entity);
@@ -670,6 +676,7 @@ impl State {
                 ("changepassword", [old, new, ..]) => {
                     self.sensitive(entity, name, &args[2..], now)?;
                     self.change(name, Some(old), new, now)?;
+                    self.visuals.forms.remove(&entity);
                     self.factors.clear(entity);
                     self.sessions.insert(entity, Session::NonResumable);
                     Ok(Action::Done("Password changed."))

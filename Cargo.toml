@@ -1,7 +1,7 @@
 [package]
 name = "pumpkin-ess-auth"
 description = "PumpkinEssAuth — Local player authentication for Pumpkin servers."
-version = "0.12.3"
+version = "0.12.4"
 edition = "2024"
 license = "GPL-3.0-only"
 
@@ -25,3 +25,5 @@ sha2 = "0.10"
 data-encoding = "2"
 percent-encoding = "2"
 zeroize = "1"
+qrcodegen = "1.8.0"
+fastnbt = "2"

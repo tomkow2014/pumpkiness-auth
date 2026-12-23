@@ -29,6 +29,29 @@ confirm with `/pea unregister confirm`. The plugin does not suggest password val
 Until login, it cancels other commands and listens for movement, chat,
 block changes, interactions, item drops and inventory events to cancel them.
 
+## Java authentication dialogs
+
+On Java 26.4, click **[Open]** in the login prompt or run `/pea dialog`.
+The screen follows your current step, including registration, password login,
+authenticator verification and recovery. Commands remain available on every
+client. The dialog uses the same permission as `/pea`.
+
+**Passwords are visible while typing.** Avoid using the form while sharing
+your screen. Dialog submissions use private custom actions and never need
+a chat command containing the password. Other trusted server plugins can
+observe packets and events. Keep packet logging off for sensitive data.
+
+To enroll after signing in, use `/2fa` and click **[Set up authenticator]**.
+Confirm your password, then choose **Show QR map** with an empty offhand.
+The server generates the QR code locally and sends the preview only to you.
+It lasts up to 30 seconds and never changes the saved inventory. You can
+also copy the setup key or link. Reopen `/pea dialog` to enter your six digits.
+
+After confirming in the dialog, use **Copy all codes** before closing the
+recovery screen. The codes appear once, outside chat. Command-based setup
+continues to offer the chat copy buttons. Protect your clipboard and avoid
+sharing screenshots of the map or codes.
+
 ## Two-factor authentication
 
 **Off by default.** Set both `enabled` and `allow_enrollment` to `true` in
@@ -223,7 +246,7 @@ cargo test --locked --release
 2. For a standalone offline Java server, set `online_mode = false` in the
    existing `[networking.java]` section of `pumpkin.toml`. Keep access private
    during setup. Approve `fs.write.data` when loading the plugin.
-3. Verify `Loaded pumpkinessauth (0.12.3)` and test the login gate before
+3. Verify `Loaded pumpkinessauth (0.12.4)` and test the login gate before
    allowing players in. Have trusted players claim existing names first,
    especially staff. Anyone who connects first can claim an unregistered name.
 
@@ -256,29 +279,6 @@ players enter the login screen. Changing session settings invalidates
 outstanding reconnect tickets. Omitted settings use these defaults.
 
 ```toml
-[two_factor]
-enabled = false  # Enable enrollment and enforcement. Disabling does not delete stored factors.
-allow_enrollment = false  # Allow new enrollments. Existing factors remain enforced unless 2fa is disabled.
-issuer = "PumpkinEssAuth"  # Server name shown in the authenticator app
-require_all = false  # Require every account to enroll at login
-require_operators = false  # Require operators to enroll even when require_all is false
-allow_recovery_codes = true
-recovery_code_count = 8
-setup_timeout_seconds = 300
-login_timeout_seconds = 60
-
-[two_factor.failed_attempts]
-limit = 3
-cooldown_seconds = 60
-
-[two_factor.sessions]
-reconnect_seconds = 120
-allow_operators = false  # Allow operators to skip login on reconnect
-allow_recovery_login = false  # Allow reconnects without signing in after using a recovery code
-
-[two_factor.administration]
-operator_reset_console_only = true  # Only the server console can reset an operator’s 2FA
-
 [administration]
 show_ips = false
 allow_unregister = false  # Allow players to delete their login account. Minecraft player data stays intact.
@@ -332,6 +332,29 @@ login_seconds = 60
 [cooldowns]
 register_seconds = 2
 login_seconds = 5
+
+[two_factor]
+enabled = false  # Enable enrollment and enforcement. Disabling does not delete stored factors.
+allow_enrollment = false  # Allow new enrollments. Existing factors remain enforced unless 2fa is disabled.
+issuer = "PumpkinEssAuth"  # Server name shown in the authenticator app
+require_all = false  # Require every account to enroll at login
+require_operators = false  # Require operators to enroll even when require_all is false
+allow_recovery_codes = true
+recovery_code_count = 8
+setup_timeout_seconds = 300
+login_timeout_seconds = 60
+
+[two_factor.failed_attempts]
+limit = 3
+cooldown_seconds = 60
+
+[two_factor.sessions]
+reconnect_seconds = 120
+allow_operators = false  # Allow operators to skip login on reconnect
+allow_recovery_login = false  # Allow reconnects without signing in after using a recovery code
+
+[two_factor.administration]
+operator_reset_console_only = true  # Only the server console can reset an operator’s 2FA
 ```
 
 - Both IP limits default to unlimited (`0`). Use the real client IP when
@@ -483,6 +506,10 @@ admin commands, deletion and restart. `tests/pea.py` checks permissions and alia
 
 Run `python3 -B tests/two_factor.py` to test enrollment, code verification,
 recovery, replay protection and administrative reset on a disposable server.
+
+Run `uv run --with zxing-cpp --with pillow python -B tests/dialogs.py` to
+exercise the Java dialog packets, decode the QR image independently and
+verify preview cleanup, stale submissions, cancellation and recovery.
 
 ## Limits
 

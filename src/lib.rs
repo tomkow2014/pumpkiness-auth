@@ -1,5 +1,6 @@
 mod commands;
 mod config;
+mod dialogs;
 mod factor;
 mod feedback;
 mod limits;
@@ -120,6 +121,7 @@ impl Plugin for PumpkinEssAuth {
             ($($event:ty),*) => {$(context.register_event_handler::<$event, _>(gate.clone(), EventPriority::Highest, true);)*}
         }
         listen!(
+            DialogClickActionEvent,
             EntityPickupItemEvent,
             PlayerCommandSendEvent,
             PlayerJoinEvent,
@@ -246,9 +248,33 @@ impl EventHandler<PlayerCommandPreprocessEvent> for Gate {
         }
         let Ok(event) = handle.get() else { return };
         let player = &event.player;
+        self.process(&server, player, &command, prefixed, false)
+            .await;
+    }
+}
+
+impl Gate {
+    async fn process(
+        &self,
+        server: &Server,
+        player: &Player,
+        command: &str,
+        prefixed: bool,
+        dialog: bool,
+    ) {
+        let id = player.as_entity().get_id();
+        let verb = command
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
         if prefixed {
             if !player.has_permission(commands::permission("pea")).await {
                 self.tell(player, "You don't have permission to use /pea.", true);
+                return;
+            }
+            if verb == "dialog" {
+                self.open_form(player);
                 return;
             }
             if !commands::recognized(&verb) {
@@ -274,17 +300,26 @@ impl EventHandler<PlayerCommandPreprocessEvent> for Gate {
             let (pending, result) = {
                 let mut state = self.0.lock().unwrap();
                 let pending = state.factors.pending.get(&id).map(|c| c.registered);
-                (pending, state.two_factor(id, &name, &args, Instant::now()))
+                let reply = state.two_factor(id, &name, &args, Instant::now());
+                if reply.is_ok() && matches!(args.first(), Some(&"enable" | &"cancel")) {
+                    state.visuals.forms.remove(&id);
+                    if let Some(until) = state.visuals.maps.get_mut(&id) {
+                        *until = Instant::now();
+                    }
+                }
+                (pending, reply)
             };
             match result {
                 Ok(reply) => {
                     if let Some(registered) = pending
                         && !self.locked(player)
-                        && !self.restore(&server, player, registered).await
+                        && !self.restore(server, player, registered).await
                     {
                         return;
                     }
-                    self.factor_reply(player, reply);
+                    if !dialog || !self.visual_reply(player, &reply) {
+                        self.factor_reply(player, reply);
+                    }
                 }
                 Err(error) => self.tell(player, &error, true),
             }
@@ -317,7 +352,7 @@ impl EventHandler<PlayerCommandPreprocessEvent> for Gate {
             };
             match commands::unregister(
                 self,
-                &server,
+                server,
                 Some(id),
                 &player.get_name(),
                 Some(player),
@@ -347,7 +382,7 @@ impl EventHandler<PlayerCommandPreprocessEvent> for Gate {
             let input = command
                 .split_once(char::is_whitespace)
                 .map_or("", |(_, rest)| rest);
-            match commands::admin(self, &server, Some(player), &verb, input).await {
+            match commands::admin(self, server, Some(player), &verb, input).await {
                 Ok(message) => self.tell(player, &message, false),
                 Err(message) => self.tell(player, &message, true),
             }
@@ -357,7 +392,7 @@ impl EventHandler<PlayerCommandPreprocessEvent> for Gate {
             id,
             &player.get_name(),
             uuid::to_string(player.get_id()),
-            &command,
+            command,
             Instant::now(),
         );
         let result = match action {
@@ -382,12 +417,15 @@ impl EventHandler<PlayerCommandPreprocessEvent> for Gate {
                 if self.locked(player) && verb != "logout" {
                     self.update_bar(player, Instant::now());
                     self.tell(player, message, false);
+                    if dialog {
+                        self.open_form(player);
+                    }
                     return;
                 }
                 if verb == "logout" {
                     self.protect(player).await;
                 } else if verb != "changepassword"
-                    && !self.restore(&server, player, verb == "register").await
+                    && !self.restore(server, player, verb == "register").await
                 {
                     return;
                 }
@@ -409,12 +447,13 @@ impl Gate {
         let now = Instant::now();
         {
             let state = self.0.lock().unwrap();
-            if state.bars.is_empty() && !state.has_deadlines() {
+            if state.visuals.maps.is_empty() && state.bars.is_empty() && !state.has_deadlines() {
                 return;
             }
         }
         for player in server.get_all_players() {
             let id = player.as_entity().get_id();
+            self.refresh_map(&player, now);
             self.update_bar(&player, now);
             if !self.0.lock().unwrap().expired(id, now) {
                 continue;

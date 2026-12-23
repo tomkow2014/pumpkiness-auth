@@ -148,7 +148,16 @@ impl crate::Gate {
                 _ => line,
             };
             let translated = self.translate(player, key, line);
-            player.send_system_message(message(&translated, error), false);
+            let mut component = message(&translated, error);
+            if matches!(
+                key,
+                "login_prompt" | "register_prompt" | "factor_prompt" | "enroll_prompt"
+            ) && crate::dialogs::supported(player)
+            {
+                component =
+                    component.add_child(accent(" [Open]", GOLD).click_run_command("/pea dialog"));
+            }
+            player.send_system_message(component, false);
         }
     }
 }
@@ -262,7 +271,22 @@ impl crate::Gate {
         use crate::state::two_factor::Reply;
         let copy = |label: &str, value: &str| accent(label, GOLD).click_copy_to_clipboard(value);
         match reply {
-            Reply::Message(msg) => self.tell(player, &msg, false),
+            Reply::Message(msg) => {
+                self.tell(player, &msg, false);
+                let offer = {
+                    let state = self.0.lock().unwrap();
+                    state.config.two_factor.enabled
+                        && state.config.two_factor.allow_enrollment
+                        && state.signed_in(player.as_entity().get_id())
+                        && !state.enrolled(&player.get_name())
+                };
+                if offer && crate::dialogs::supported(player) {
+                    player.send_system_message(
+                        accent("[Set up authenticator]", GOLD).click_run_command("/pea dialog"),
+                        false,
+                    );
+                }
+            }
             Reply::Setup(key, uri) => {
                 self.tell(
                     player,
@@ -275,6 +299,12 @@ impl crate::Gate {
                         .add_child(copy("[Copy setup link]", &uri)),
                     false,
                 );
+                if crate::dialogs::supported(player) {
+                    player.send_system_message(
+                        accent("[Open QR setup]", GOLD).click_run_command("/pea dialog"),
+                        false,
+                    );
+                }
                 let (issuer, seconds) = {
                     let state = self.0.lock().unwrap();
                     (

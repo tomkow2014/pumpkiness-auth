@@ -6,8 +6,8 @@ pub const ENROLL: &str =
     "2FA required. Use /pea 2fa enable <password> to set up your authenticator.";
 pub const VERIFY: &str = "Enter your authenticator code with /2fa <code>.";
 pub struct Setup {
-    secret: Secret,
-    until: Instant,
+    pub(crate) secret: Secret,
+    pub(crate) until: Instant,
 }
 pub struct Challenge {
     pub enroll: bool,
