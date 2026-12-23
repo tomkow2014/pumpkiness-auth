@@ -1,10 +1,9 @@
 """Exercise actual OP, direct and group rules with both release plugins."""
-import json
 import shutil
 import tempfile
 from pathlib import Path
 
-from disconnect import PROJECT, connect, expect, start
+from disconnect import snapshot, PROJECT, connect, expect, start
 
 NODE = "pumpkinessauth:security."
 
@@ -48,7 +47,7 @@ def run(root):
             admin.command("pea forcechangepassword Sam test-only-789")
             expect(events, "protected account")
         expect(logs, "Sam left")
-        uid = json.loads((data / "accounts-v1.json").read_text())["Sam"]["uuid"]
+        uid = snapshot(data, console, logs)["accounts"]["Sam"]["uuid"]
         for verb in ("forceunregister", "reset2fa", "unrequire2fa", "unlock"):
             admin.command(f"pea {verb} Sam")
             expect(events, "protected account")

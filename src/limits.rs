@@ -1,9 +1,8 @@
 use crate::config::FailedLogins;
 use std::{
     collections::{HashMap, VecDeque},
-    fs, io,
+    io,
     net::IpAddr,
-    path::PathBuf,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -36,7 +35,8 @@ impl Budget {
 }
 
 pub struct Lockouts {
-    path: PathBuf,
+    store: crate::state::storage::Store,
+    key: &'static str,
     // Use separate namespaces even if the server permits IP-like player names.
     active: HashMap<String, Instant>,
     pub(crate) failures: HashMap<String, (u32, Instant)>,
@@ -49,14 +49,16 @@ fn epoch() -> io::Result<Duration> {
 }
 
 impl Lockouts {
-    pub fn load(path: PathBuf) -> io::Result<Self> {
+    pub fn load(store: crate::state::storage::Store, key: &'static str) -> io::Result<Self> {
         let mut result = Self {
-            path,
+            store,
+            key,
             active: HashMap::new(),
             failures: HashMap::new(),
         };
-        if result.path.try_exists()? {
-            let entries: HashMap<String, u64> = serde_json::from_slice(&fs::read(&result.path)?)?;
+        let entries = result.store.entries(key).map_err(io::Error::other)?;
+        if !entries.is_empty() {
+            let count = entries.len();
             let wall = epoch()?;
             let now = Instant::now();
             for (key, millis) in entries {
@@ -67,7 +69,9 @@ impl Lockouts {
                     );
                 }
             }
-            result.save(now)?;
+            if count != result.active.len() {
+                result.save(now)?;
+            }
         }
         Ok(result)
     }
@@ -80,9 +84,9 @@ impl Lockouts {
             .filter(|(_, end)| **end > now)
             .map(|(key, end)| (key, (wall + (*end - now)).as_millis()))
             .collect();
-        let temp = self.path.with_extension("tmp");
-        fs::write(&temp, serde_json::to_vec(&entries)?)?;
-        fs::rename(temp, &self.path)
+        self.store
+            .set_meta(self.key, &serde_json::to_string(&entries)?)
+            .map_err(io::Error::other)
     }
 
     pub fn expire(&mut self, now: Instant) -> io::Result<()> {
@@ -208,6 +212,7 @@ impl Lockouts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn rolling_budget_rejects_without_spending() {
@@ -229,8 +234,8 @@ mod tests {
     fn address_penalty_spans_accounts_and_expires_on_disk() {
         let dir = std::env::temp_dir().join(format!("pea-locks-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
-        let path = dir.join("locks.json");
-        let mut locks = Lockouts::load(path.clone()).unwrap();
+        let (path, _) = crate::state::storage::Store::load(&dir, &Default::default()).unwrap();
+        let mut locks = Lockouts::load(path.clone(), "lockouts").unwrap();
         let cfg = FailedLogins {
             ip_limit: 2,
             limit: 0,
@@ -241,7 +246,7 @@ mod tests {
         assert!(!locks.failed("Alex", ip, &cfg, 60, now, String::new()).1);
         locks.clear_account("Alex").unwrap();
         assert!(locks.failed("Steve", ip, &cfg, 60, now, String::new()).1);
-        let mut locks = Lockouts::load(path.clone()).unwrap();
+        let mut locks = Lockouts::load(path.clone(), "lockouts").unwrap();
         assert!(locks.check("Sam", ip, now).is_err());
         assert!(
             locks
@@ -249,7 +254,7 @@ mod tests {
                 .is_ok()
         );
         locks.expire(now + Duration::from_secs(61)).unwrap();
-        assert!(Lockouts::load(path).unwrap().active.is_empty());
+        assert!(Lockouts::load(path, "lockouts").unwrap().active.is_empty());
         fs::remove_dir_all(dir).unwrap();
     }
 }

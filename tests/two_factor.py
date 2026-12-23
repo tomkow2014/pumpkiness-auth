@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 import disconnect
-from disconnect import PROJECT, connect, expect, start, mc
+from disconnect import snapshot, PROJECT, connect, expect, start, mc
 
 
 class Client(disconnect.Client):
@@ -42,7 +42,6 @@ def run(root):
     directory.mkdir(parents=True)
     shutil.copy(PROJECT / "target/wasm32-wasip3/release/pumpkin_ess_auth.wasm", root / "plugins")
     config = directory / "config.toml"
-    accounts = directory / "accounts-v1.json"
     with start(root) as (port, console, logs), connect(port) as (bot, events):
         generated = config.read_text()
         assert generated.index("[cooldowns]") < generated.index("[two_factor]")
@@ -75,7 +74,8 @@ def run(root):
         bot.command("pea 2fa confirm " + code(key, step))
         expect(events, "Copy all codes")
         recovery = bot.codes[0]
-        assert key not in accounts.read_bytes() and recovery not in accounts.read_text()
+        export = json.dumps(snapshot(directory, console, logs))
+        assert key not in export.encode() and recovery not in export
         bot.command("logout")
         expect(events, "Signed out")
         bot.command("login test-only-123")
@@ -86,7 +86,7 @@ def run(root):
         expect(events, "Signed in.")
         bot.command("changepassword test-only-123 test-only-456")
         expect(events, "six-digit")
-        assert len(json.loads(accounts.read_text())["Tester"]["factor"]["recovery"]) == 8
+        assert len(snapshot(directory, console, logs)["accounts"]["Tester"]["factor"]["recovery"]) == 8
     config.write_text("[two_factor]\nenabled = true\nallow_enrollment = false\n")
     with start(root) as (port, console, logs):
         with connect(port) as (bot, events):
@@ -109,7 +109,7 @@ def run(root):
         expect(events, "Sign in with")
         bot.command("login test-only-123")
         expect(events, "authenticator code")
-        original = json.loads(accounts.read_text())["Tester"]["factor"]
+        original = snapshot(directory, console, logs)["accounts"]["Tester"]["factor"]
         config.write_text("[two_factor]\nenabled = false\nallow_enrollment = true\nrequire_all = true\n")
         console("pea reload")
         expect(logs, "configuration reloaded")
@@ -121,7 +121,7 @@ def run(root):
         expect(events, "Disabled on server (enrolled)")
         bot.command("pea 2fa enable test-only-123")
         expect(events, "2FA is disabled")
-        assert json.loads(accounts.read_text())["Tester"]["factor"] == original
+        assert snapshot(directory, console, logs)["accounts"]["Tester"]["factor"] == original
         config.write_text("[two_factor]\nenabled = true\nallow_enrollment = false\n")
         console("pea reload")
         expect(logs, "configuration reloaded")
@@ -135,7 +135,7 @@ def run(root):
         expect(logs, "confirm")
         console("pea reset2fa Tester confirm")
         expect(events, "Sign in again")
-        assert "factor" not in json.loads(accounts.read_text())["Tester"]
+        assert "factor" not in snapshot(directory, console, logs)["accounts"]["Tester"]
 
 
 if __name__ == "__main__":

@@ -16,6 +16,7 @@ pub struct Config {
     pub password: Password,
     pub timeouts: Timeouts,
     pub cooldowns: Cooldowns,
+    pub backups: Backups,
     pub two_factor: TwoFactor,
 }
 
@@ -89,6 +90,10 @@ fn commented(input: &str) -> String {
             && let Some((key, _)) = line.split_once(" = ")
         {
             let hint = match (section, key) {
+                ("backups", "enabled") => {
+                    "Create automatic backups when account or lockout data changes"
+                }
+                ("backups", "keep") => "Number to keep per type (automatic and manual)",
                 ("ip_limits", "registrations") => {
                     "Accounts per IP (0 = unlimited). Stores the IP when enabled."
                 }
@@ -368,6 +373,11 @@ impl Config {
                 "hashes_per_second must allow at least two hashes for password changes, or be 0",
             ));
         }
+        if config.backups.keep == 0 || config.backups.interval_hours == 0 {
+            return Err(io::Error::other(
+                "Backup keep and interval_hours must be positive",
+            ));
+        }
         let f = &config.two_factor;
         if f.enabled
             && !f.allow_enrollment
@@ -543,6 +553,25 @@ impl Default for FactorAdmin {
         }
     }
 }
+#[derive(Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Backups {
+    pub enabled: bool,
+    pub interval_hours: u32,
+    pub keep: usize,
+    pub backup_before_migration: bool,
+}
+impl Default for Backups {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            interval_hours: 24,
+            keep: 7,
+            backup_before_migration: true,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

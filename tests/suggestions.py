@@ -46,6 +46,11 @@ def run(root):
 
         with connect(port, "Sam") as (_, other):
             expect(other, "Register with")
+            suggest("backup", "i", ["info"])
+            console("pea backup")
+            expect(logs, "Backup created")
+            backup = next((directory / "backups").glob("*-manual.json"))
+            suggest("backup info", backup.stem[:-3], [backup.stem])
             suggest("forceregister", "s", ["Sam"])
             console("pea forceregister Sam test-only-456")
             expect(other, "Account registered")

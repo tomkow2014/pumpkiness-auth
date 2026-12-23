@@ -1,12 +1,11 @@
 """Exercise v0.11 commands and countdown packets on a private Java server."""
-import json
 import shutil
 import tempfile
 from pathlib import Path
 from uuid import UUID
 
 import disconnect
-from disconnect import PROJECT, connect, expect, start
+from disconnect import snapshot, PROJECT, connect, expect, start
 from security import disconnected
 
 
@@ -36,7 +35,6 @@ register_prompt = "Please create an account."
 [messages]
 registered = "Account ready."
 """)
-    accounts = directory / "accounts-v1.json"
     with start(root) as (port, console, logs):
         with connect(port) as (bot, events):
             expect(events, "bar 0")
@@ -62,10 +60,10 @@ registered = "Account ready."
             expect(logs, "Account registered")
             console("pea forceunregister Alex")
             expect(logs, "Confirm within 30s")
-            assert "Alex" in json.loads(accounts.read_text())
+            assert "Alex" in snapshot(directory, console, logs)["accounts"]
             console("pea forceunregister Alex confirm")
             expect(logs, "Account deleted")
-            assert "Alex" not in json.loads(accounts.read_text())
+            assert "Alex" not in snapshot(directory, console, logs)["accounts"]
             config.write_text("[administration]\nallow_unregister = true\nshow_ips = true\n")
             console("pea reload")
             expect(logs, "configuration reloaded")
@@ -77,7 +75,7 @@ registered = "Account ready."
             expect(events, "/pea unregister confirm")
             bot.command("pea unregister confirm")
             disconnected(events, "Account deleted")
-    assert json.loads(accounts.read_text()) == {}
+        assert snapshot(directory, console, logs)["accounts"] == {}
     with start(root) as (port, _, _), connect(port) as (_, events):
         expect(events, "Register with")
 

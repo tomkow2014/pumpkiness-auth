@@ -29,6 +29,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("register", "Register a local account", "password confirm"),
     ("unregister", "Delete your own account", "password"),
     ("info", "Inspect an account", "player"),
+    ("backup", "Create or inspect authentication backups", ""),
     ("stats", "Show authentication statistics", ""),
     ("unlock", "Clear account penalties", "player"),
     ("unlockip", "Clear address penalties", "address"),
@@ -120,6 +121,7 @@ pub fn privileged(verb: &str) -> bool {
             | "unrequire2fa"
             | "reload"
             | "info"
+            | "backup"
             | "stats"
             | "unlock"
             | "unlockip"
@@ -185,6 +187,9 @@ pub async fn admin(
     input: &str,
 ) -> Result<String, String> {
     let now = Instant::now();
+    if verb == "backup" {
+        return gate.0.lock().unwrap().backup(actor.is_none(), input, now);
+    }
     if verb == "stats" {
         if !input.trim().is_empty() {
             return Err("Usage: /pea stats".into());
@@ -419,6 +424,36 @@ impl CommandSuggestionHandler for Handler {
                 return result;
             }
         }
+        if self.verb == "backup" {
+            // Pumpkin applies suggestions to the last word of a greedy argument.
+            let (choices, prefix) = match request.remaining.split_once(' ') {
+                Some((verb @ ("info" | "restore"), prefix))
+                    if verb == "info" || sender.is_console() =>
+                {
+                    (self.gate.0.lock().unwrap().backup_ids(), prefix)
+                }
+                Some(_) => return result,
+                None => (
+                    ["list", "info", "restore"]
+                        .into_iter()
+                        .filter(|v| *v != "restore" || sender.is_console())
+                        .map(String::from)
+                        .collect(),
+                    request.remaining.as_str(),
+                ),
+            };
+            result.start += (request.remaining.len() - prefix.len()) as u32;
+            result.length = prefix.len() as u32;
+            result.values = choices
+                .into_iter()
+                .filter(|v| v.starts_with(prefix))
+                .map(|value| CommandSuggestion {
+                    value,
+                    tooltip: None,
+                })
+                .collect();
+            return result;
+        }
         let online = if matches!(self.verb, "forceregister" | "forcelogin" | "forcelogout") {
             server
                 .get_all_players()
@@ -541,6 +576,16 @@ pub async fn register(context: &Context, gate: &Gate) -> Result<(), String> {
             children: vec![],
         })?;
         if matches!(name, "pea" | "reload" | "forceunregister2fa") {
+            continue;
+        }
+        if name == "backup" {
+            let tail = CommandNode::argument("action", &ArgumentType::String(StringType::Greedy))
+                .execute(handler(name, "action"));
+            root = root.then(
+                CommandNode::literal(name)
+                    .execute(handler(name, ""))
+                    .then(tail.suggest(handler(name, "action"))),
+            );
             continue;
         }
         if name == "2fa" {

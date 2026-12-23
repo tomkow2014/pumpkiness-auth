@@ -302,33 +302,14 @@ impl State {
     }
 
     fn delete_account(&mut self, key: &str) -> Result<(), String> {
-        if !self.path.is_file() {
-            return Err(UNAVAILABLE.into());
-        }
+        self.store.update(Some(key), None).map_err(|e| {
+            crate::log_error(&format!("Cannot delete account: {e}"));
+            UNAVAILABLE
+        })?;
         let account = self
             .accounts
             .remove(key)
             .ok_or("No account for that name.")?;
-        let temp = self.path.with_extension("tmp");
-        let marker = self.path.with_extension("initialized");
-        // Set the marker first. A crash before rename leaves a populated file,
-        // which repairs the marker on the next load.
-        let write = || -> io::Result<()> {
-            fs::write(&temp, serde_json::to_vec(&self.accounts)?)?;
-            if self.accounts.is_empty() {
-                fs::write(&marker, b"empty")?;
-            }
-            fs::rename(temp, &self.path)
-        };
-        if write().is_err() {
-            if self.accounts.is_empty()
-                && let Err(e) = fs::write(&marker, b"populated")
-            {
-                crate::log_error(&format!("Cannot restore database marker: {e}"));
-            }
-            self.accounts.insert(key.into(), account);
-            return Err(UNAVAILABLE.into());
-        }
         if let Some(id) = account.uuid {
             self.bound_ids.remove(&id);
         }
@@ -389,6 +370,7 @@ mod tests {
         let (info, _) = s.info("Steve", Some(1), now).unwrap();
         assert!(info.contains("Last login IP: 192.0.2.22"));
         assert!(info.contains("Status: Authenticated"));
+        drop(s);
         let s = State::load(dir.clone()).unwrap();
         assert!(s.accounts["Steve"].last_login.is_some());
         assert!(!s.info("Steve", None, now).unwrap().0.contains("192.0.2.22"));
@@ -431,7 +413,9 @@ mod tests {
         assert!(!s.unregister(None, "Steve", true, "", now).unwrap());
         assert!(s.unregister(None, "Steve", true, "confirm", now).unwrap());
         assert!(s.reconnects.is_empty());
-        assert!(State::load(dir.clone()).unwrap().accounts.is_empty());
+        drop(s);
+        let mut s = State::load(dir.clone()).unwrap();
+        assert!(s.accounts.is_empty());
         s.register("steve", Some("id".into()), "test-only-789", None)
             .unwrap();
         fs::remove_dir_all(dir).unwrap();

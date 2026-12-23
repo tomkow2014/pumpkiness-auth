@@ -178,3 +178,11 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         run(Path(tmp))
     print("Disconnect, restart, password and session restoration passed")
+
+
+def snapshot(directory, console, logs):
+    """Read a verified logical export while the server owns the database."""
+    console("pea backup")
+    expect(logs, "Backup created")
+    latest = max((directory / "backups").glob("*-manual.json"))
+    return json.loads(latest.read_text())["data"]

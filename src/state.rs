@@ -1,10 +1,10 @@
 mod administration;
+pub(crate) mod storage;
 pub mod two_factor;
 use administration::{Activity, Confirmation};
 use std::{
     collections::{HashMap, HashSet},
-    fs,
-    io::{self, Write},
+    fs, io,
     net::IpAddr,
     path::PathBuf,
     time::{Duration, Instant},
@@ -24,7 +24,7 @@ const CASE_TAKEN: &str = "That name is registered with different capitalization.
 const UNAVAILABLE: &str = "Authentication unavailable. Please contact staff.";
 
 #[derive(Clone, Serialize, Deserialize)]
-struct Account {
+pub(crate) struct Account {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     factor: Option<crate::factor::Factor>,
     #[serde(default)]
@@ -79,6 +79,8 @@ pub struct State {
     pub kicks: HashMap<u32, u32>,
     deadlines: HashMap<u32, Instant>,
     path: PathBuf,
+    store: storage::Store,
+    backups: storage::Schedule,
     accounts: HashMap<String, Account>,
     sessions: HashMap<u32, Session>,
     addresses: HashMap<u32, IpAddr>,
@@ -89,46 +91,20 @@ pub struct State {
 impl State {
     pub fn load(directory: PathBuf) -> io::Result<Self> {
         let config = Config::load(&directory.join("config.toml"))?;
-        let path = directory.join("accounts-v1.json");
-        let marker = directory.join("accounts-v1.initialized");
-        let initialized = marker.try_exists()?;
-        let accounts: HashMap<String, Account> = match fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                if initialized {
-                    return Err(io::Error::new(
-                        io::ErrorKind::NotFound,
-                        "accounts-v1.json missing. Restore a backup before restarting.",
-                    ));
-                }
-                fs::File::create_new(&path)?.write_all(b"{}")?;
-                HashMap::new()
-            }
-            Err(error) => return Err(error),
-        };
-        // Only a deliberate last-account deletion may reset the marker.
-        if accounts.is_empty() {
-            if initialized && fs::read(&marker)? != b"empty" {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "accounts-v1.json unexpectedly empty. Restore a backup.",
-                ));
-            }
-            if !initialized {
-                fs::File::create_new(marker)?.write_all(b"empty")?;
-            }
-        } else if !initialized || fs::read(&marker)? != b"populated" {
-            fs::write(marker, b"populated")?;
-        }
+        let path = directory.join("auth.redb");
+        let (store, accounts) =
+            storage::Store::load(&directory, &config.backups).map_err(io::Error::other)?;
         Ok(Self {
             visuals: Default::default(),
-            factors: Factors::load(&directory, &accounts)?,
+            factors: Factors::load(store.clone())?,
             activity: Activity::default(),
             confirmations: HashMap::new(),
             waiting: HashMap::new(),
             bars: HashMap::new(),
             config,
-            locks: Lockouts::load(directory.join("lockouts-v1.json"))?,
+            locks: Lockouts::load(store.clone(), "lockouts")?,
+            store,
+            backups: Default::default(),
             budget: Budget::default(),
             verifying: HashSet::new(),
             folded_names: accounts.keys().map(|k| k.to_lowercase()).collect(),
@@ -171,6 +147,7 @@ impl State {
         }
         self.confirmations.clear();
         self.visuals.forms.clear();
+        self.backups = Default::default();
         self.config = config;
         if !self.config.two_factor.enabled {
             // A pending challenge is not an authenticated session, even after a forced login.
@@ -260,6 +237,7 @@ impl State {
     ) -> &'static str {
         let prompt = self.join(entity, name, now);
         if let Some(ticket) = self.reconnects.remove(name)
+            && self.store.available()
             && self.may_resume(entity, name)
             && now < ticket.expires
             && Some(ticket.ip) == ip
@@ -352,31 +330,16 @@ impl State {
     }
 
     fn save(&mut self, old: Option<&str>, name: &str, account: Account) -> Result<(), String> {
-        if !self.path.is_file() {
-            return Err(UNAVAILABLE.into());
+        self.store
+            .update(old, Some((name, &account)))
+            .map_err(|e| {
+                crate::log_error(&format!("Cannot save account: {e}"));
+                UNAVAILABLE
+            })?;
+        if let Some(key) = old {
+            self.accounts.remove(key);
         }
-        let temp = self.path.with_extension("tmp");
-        let first_account = self.accounts.is_empty();
-        let previous = old.and_then(|key| self.accounts.remove_entry(key));
         self.accounts.insert(name.to_owned(), account);
-        let save = || -> io::Result<()> {
-            fs::write(&temp, serde_json::to_vec(&self.accounts)?)?;
-            fs::rename(temp, &self.path)
-        };
-        if save().is_err() {
-            self.accounts.remove(name);
-            if let Some((key, account)) = previous {
-                self.accounts.insert(key, account);
-            }
-            return Err(UNAVAILABLE.into());
-        }
-        if first_account
-            && let Err(e) = fs::write(self.path.with_extension("initialized"), b"populated")
-        {
-            crate::log_error(&format!(
-                "Account saved but database marker update failed: {e}"
-            ));
-        }
         // Accounts only gain a UUID, and legacy renames preserve the folded name.
         self.folded_names.insert(name.to_lowercase());
         if let Some(id) = &self.accounts[name].uuid {
@@ -483,6 +446,9 @@ impl State {
         uuid: String,
         verified: Option<[u8; 16]>,
     ) -> Result<(), String> {
+        if !self.store.available() {
+            return Err(UNAVAILABLE.into());
+        }
         let key = self
             .lookup(name)
             .ok_or("No account for that name.")?
@@ -667,6 +633,9 @@ impl State {
         command: &'a str,
         now: Instant,
     ) -> Result<Action<'a>, String> {
+        if !self.store.available() {
+            return Err(UNAVAILABLE.into());
+        }
         let mut words = command.split_whitespace();
         let verb = words.next().unwrap_or_default().to_ascii_lowercase();
         let args = words.collect::<Vec<_>>();
@@ -880,21 +849,18 @@ mod tests {
         }
         let register = "register longpassword longpassword";
         let tmp = state.path.with_extension("tmp");
-        fs::create_dir(&tmp).unwrap();
+        fs::rename(&state.path, &tmp).unwrap();
         assert_eq!(attempt(&mut state, register, 0), Err(UNAVAILABLE.into()));
         assert!(!state.signed_in(7));
         assert!(state.accounts.is_empty());
-        fs::remove_dir(tmp).unwrap();
+        fs::rename(tmp, &state.path).unwrap();
         attempt(&mut state, register, 6).unwrap();
         assert!(state.signed_in(7));
         assert!(!state.signed_in(8));
         state.disconnect(7);
         assert!(!state.signed_in(7));
-        assert!(
-            !fs::read_to_string(&state.path)
-                .unwrap()
-                .contains("longpassword")
-        );
+        assert!(!String::from_utf8_lossy(&fs::read(&state.path).unwrap()).contains("longpassword"));
+        drop(state);
         let mut state = State::load(dir.clone()).unwrap();
         assert_eq!(state.join(7, "Alex", now), LOGIN);
         assert!(!state.expired(7, now + Duration::from_secs(59)));
@@ -911,7 +877,8 @@ mod tests {
         attempt(&mut state, "login longpassword", 14).unwrap();
         assert!(state.signed_in(7));
         assert!(!state.has_expired(now + Duration::from_secs(120)));
-        fs::write(&state.path, "{").unwrap();
+        drop(state);
+        fs::write(dir.join("auth.redb"), "{").unwrap();
         assert!(State::load(dir.clone()).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
@@ -991,6 +958,7 @@ mod tests {
             .register("Steve", Some("id2".into()), password, None)
             .unwrap();
         assert!(state.register("Steve", None, password, None).is_err());
+        drop(state);
         let mut state = State::load(dir.clone()).unwrap();
         assert!(
             state
@@ -1015,10 +983,16 @@ mod tests {
         state
             .register("alex", Some("id".into()), "longpassword", None)
             .unwrap();
-        let mut data: serde_json::Value =
-            serde_json::from_slice(&fs::read(&state.path).unwrap()).unwrap();
+        let mut data: serde_json::Value = serde_json::to_value(&state.accounts).unwrap();
         data["alex"].as_object_mut().unwrap().remove("exact_name");
-        fs::write(&state.path, serde_json::to_vec(&data).unwrap()).unwrap();
+        drop(state);
+        fs::remove_file(dir.join("auth.redb")).unwrap();
+        fs::remove_file(dir.join("auth.initialized")).unwrap();
+        fs::write(
+            dir.join("accounts-v1.json"),
+            serde_json::to_vec(&data).unwrap(),
+        )
+        .unwrap();
         let mut state = State::load(dir.clone()).unwrap();
         assert!(
             state
@@ -1044,6 +1018,7 @@ mod tests {
         run(&mut state, "changepassword longpassword newpassword", 5).unwrap();
         run(&mut state, "logout", 6).unwrap();
         assert!(!state.signed_in(1));
+        drop(state);
         let mut state = State::load(dir.clone()).unwrap();
         run(&mut state, "l newpassword", 7).unwrap();
         fs::remove_dir_all(dir).unwrap();
@@ -1067,12 +1042,11 @@ mod tests {
             )
             .unwrap();
         state.leave(1, "Alex", ip, now);
-        assert_eq!(
-            State::load(dir.clone())
-                .unwrap()
-                .connect(2, "Alex", "id", ip, now),
-            LOGIN
-        );
+        let saved = std::mem::take(&mut state.reconnects);
+        drop(state);
+        let mut state = State::load(dir.clone()).unwrap();
+        assert_eq!(state.connect(2, "Alex", "id", ip, now), LOGIN);
+        state.reconnects = saved;
         state.connect(2, "Alex", "id", ip, later(119));
         assert!(state.signed_in(2));
         assert!(!state.deadlines.contains_key(&2));
@@ -1175,6 +1149,7 @@ mod tests {
             now,
         )
         .unwrap();
+        drop(s);
         let mut s = State::load(dir.clone()).unwrap();
         s.set_address(2, Some("::ffff:192.0.2.1".parse().unwrap()));
         let register = "register longpassword longpassword";

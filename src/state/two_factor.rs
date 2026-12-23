@@ -31,8 +31,11 @@ pub struct Factors {
 }
 
 impl Factors {
-    pub(super) fn load(dir: &Path, accounts: &HashMap<String, Account>) -> io::Result<Self> {
-        if accounts.values().any(|a| a.factor.is_some()) {
+    pub(super) fn validate<'a>(
+        dir: &Path,
+        accounts: impl Iterator<Item = (&'a String, &'a Account)> + Clone,
+    ) -> io::Result<()> {
+        if accounts.clone().any(|(_, a)| a.factor.is_some()) {
             let key = factor::key(&dir.join("master.key"), false).map_err(|_| {
                 io::Error::other("Missing or invalid 2FA master.key. Restore it from backup.")
             })?;
@@ -46,12 +49,15 @@ impl Factors {
                 }
             }
         }
+        Ok(())
+    }
+    pub(super) fn load(store: storage::Store) -> io::Result<Self> {
         Ok(Self {
             access: HashMap::new(),
             setups: HashMap::new(),
             pending: HashMap::new(),
             resets: HashMap::new(),
-            locks: Lockouts::load(dir.join("two-factor-lockouts.json"))?,
+            locks: Lockouts::load(store, "factor_lockouts")?,
             recovered: 0,
         })
     }
@@ -562,6 +568,7 @@ mod tests {
         let next = factor::totp(secret.as_ref(), step + 1);
         s.two_factor(1, "Alex", &["disable", password, &next], now)
             .unwrap();
+        drop(s);
         assert!(!State::load(dir.clone()).unwrap().enrolled("Alex"));
         fs::remove_dir_all(dir).unwrap();
     }
@@ -612,6 +619,7 @@ mod tests {
         assert!(!s.signed_in(2));
         let path = dir.join("master.key");
         let backup = fs::read(&path).unwrap();
+        drop(s);
         fs::remove_file(&path).unwrap();
         assert!(State::load(dir.clone()).is_err());
         assert!(!path.exists());

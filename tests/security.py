@@ -1,10 +1,9 @@
 """Run against a temporary offline Java server, including two restarts."""
-import json
 import shutil
 import tempfile
 from pathlib import Path
 
-from disconnect import PROJECT, connect, expect, start
+from disconnect import snapshot, PROJECT, connect, expect, start
 
 
 def disconnected(events, message):
@@ -33,13 +32,13 @@ def run(root):
         expect(events, "Account registered")
         bot.command("login incorrect")
         disconnected(events, "Too many failed logins")
-    locks = json.loads((directory / "lockouts-v1.json").read_text())
+        locks = snapshot(directory, console, logs)["lockouts"]
     assert "name:Tester" in locks and "ip:127.0.0.1" in locks, locks
     with start(root) as (port, _, _), connect(port) as (bot, events):
         expect(events, "Sign in with")
         bot.command("login test-only-123")
         expect(events, "Try again")
-    accounts = directory / "accounts-v1.json"
+    accounts = directory / "auth.redb"
     accounts.rename(directory / "backup.json")
     with start(root) as (port, _, _), connect(port) as (_, events):
         disconnected(events, "Authentication unavailable")

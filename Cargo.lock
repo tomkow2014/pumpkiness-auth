@@ -444,7 +444,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-ess-auth"
-version = "0.12.10"
+version = "0.13.0"
 dependencies = [
  "chacha20poly1305",
  "data-encoding",
@@ -455,6 +455,7 @@ dependencies = [
  "percent-encoding",
  "pumpkin-plugin-api",
  "qrcodegen",
+ "redb",
  "scrypt",
  "serde",
  "serde_json",
@@ -498,6 +499,15 @@ name = "r-efi"
 version = "7.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
+
+[[package]]
+name = "redb"
+version = "3.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ae323eb086579a3769daa2c753bb96deb95993c534711e0dbe881b5192906a06"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "rustc_version"

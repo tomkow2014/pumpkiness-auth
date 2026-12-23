@@ -138,11 +138,11 @@ The plugin uses six-digit TOTP (HMAC-SHA1, 30-second steps, one adjacent
 step either way). Keep the server clock synchronized. The last accepted
 step and recovery code consumption are saved before unlocking the player.
 Three failed attempts block 2FA verification for 60 seconds by default.
-Account lockouts persist in `two-factor-lockouts.json`.
+Account lockouts persist in `auth.redb`.
 
 Each account has a random 20-byte secret encrypted using XChaCha20-Poly1305.
 Only SHA-256 hashes of the random 120-bit recovery codes are stored.
-Back up `accounts-v1.json` and the matching **master.key** securely. The
+Keep the matching **master.key** separate from account exports. The
 32-byte key is generated on first setup. Keep a separate private backup.
 Anyone with the database and key can recover the authenticator secrets.
 Before the first enrollment you may instead provide a stable 32-byte key
@@ -283,26 +283,63 @@ cargo test --locked --release
 2. For a standalone offline Java server, set `online_mode = false` in the
    existing `[networking.java]` section of `pumpkin.toml`. Keep access private
    during setup. Approve `fs.write.data` when loading the plugin.
-3. Verify `Loaded pumpkinessauth (0.12.10)` and test the login gate before
+3. Verify `Loaded pumpkinessauth (0.13.0)` and test the login gate before
    allowing players in. Have trusted players claim existing names first,
    especially staff. Anyone who connects first can claim an unregistered name.
 
-Back up `plugins/data/pumpkinessauth/accounts-v1.json` privately. It stores
-UUIDs, random 16-byte salts and scrypt hashes (N = 32768, r = 8, p = 3).
+## Local database and backups
 
-**Upgrading from 0.9.0** preserves accounts, hashes and existing passwords.
-Check that your account file is present before the first upgrade. On its first
-successful database load, 0.10 writes `accounts-v1.initialized` beside it.
-Keep the whole data folder in your backups. A missing database with a marker,
-an unexpectedly empty database previously marked populated, invalid JSON or
-invalid startup configuration puts the loaded plugin into refusal mode.
-Players are disconnected with an authentication unavailable message. Check
-the server log, restore the data or fix the configuration, then restart.
-A loaded plugin message alone does not establish that login is working.
+PumpkinEssAuth 0.13 stores accounts, encrypted 2FA records and active lockouts
+in `plugins/data/pumpkinessauth/auth.redb`. It uses embedded redb transactions.
+Account changes update individual records. Passwords retain their random
+16-byte salts and scrypt hashes (N = 32768, r = 8, p = 3). Use one server per
+data folder. Stop the server before moving the database.
 
-If both the marker and database disappear, this looks like a fresh install.
-Pumpkin can also accept players if the plugin itself fails to load or is removed.
-Keep the server private until you have verified login.
+On upgrade, check that `accounts-v1.json` is present. Auth imports it and
+both legacy lockout files, creates a migration backup by default, then verifies
+the new database before publishing it. The original files remain untouched and
+become stale. Downgrading would reuse old credentials. Keep `auth.initialized`
+alongside the database. A missing database with this marker, invalid data or
+a missing required key blocks connections. If the entire directory disappears,
+the server may look like a new installation.
+
+### Backup commands
+
+The `pumpkinessauth:command.backup` permission defaults to OP level 4.
+
+| Command | Effect |
+| --- | --- |
+| `/pea backup` | Write a verified manual backup and return its ID. |
+| `/pea backup list` | Show IDs, UTC creation times and sizes. |
+| `/pea backup info <id>` | Check the checksum and 2FA key, then show the account count. |
+| `/pea backup restore <id>` | Console only. Repeat with `confirm` within 30 seconds to schedule a restore. |
+
+On startup Auth rechecks the selected backup, saves a safety copy of the
+current records and replaces accounts and penalties in one transaction.
+Changes after the selected backup are rolled back, including passwords,
+deleted accounts and used recovery codes. Keep the server private until
+you have checked access. A failed check blocks login. Check the server log
+and restore the selected file and matching key before restarting.
+
+Automatic backups start on the first scheduled check and skip unchanged
+data at subsequent intervals. Both `interval_hours` and `keep` must be positive.
+Retention applies separately to manual and automatic backups. Migration,
+safety and pending restore copies are exempt. Disabling automatic backups
+leaves the commands and migration setting available.
+
+The `backups/` JSON files contain sensitive account data, including password
+hashes and potentially IP addresses. SHA-256 checksums detect accidental
+corruption. Restrict directory access and keep private off-server copies.
+Back up configuration and the 2FA key separately. Neither is in the exports.
+
+### Offline recovery
+
+If the database cannot open, stop Pumpkin and preserve the entire directory.
+Move `auth.redb` aside if present. Place a trusted export in `backups/` with
+its original filename and restore the matching 2FA key. Write the backup ID
+without `.json` to `restore-from.txt` in the plugin data directory and start
+Pumpkin. Auth validates the export and consumes the request before publishing
+the rebuilt database. It refuses to overwrite an existing database this way.
 
 ## Configure
 
@@ -372,6 +409,12 @@ login_seconds = 60
 register_seconds = 2
 login_seconds = 5
 
+[backups]
+enabled = true  # Create automatic backups when account or lockout data changes
+interval_hours = 24
+keep = 7  # Number to keep per type (automatic and manual)
+backup_before_migration = true
+
 [two_factor]
 enabled = false  # Enable enrollment and enforcement. Disabling does not delete stored factors.
 allow_enrollment = false  # Allow new enrollments. Existing factors remain enforced unless 2fa is disabled.
@@ -430,7 +473,7 @@ operator_reset_console_only = true  # Only the server console can reset an opera
   counter only. Reconnecting preserves counts. Restarting clears partial counts.
 - Reaching either threshold kicks the player and blocks password login for
   the longer of the two login cooldowns. Active penalties survive restarts in
-  `lockouts-v1.json`, which can contain player names, IP addresses and expiry
+  `auth.redb`, which can contain player names, IP addresses and expiry
   times. Expired entries are pruned. Shared IPs share a penalty. Disable the
   IP threshold when a proxy hides client addresses. Already authenticated
   players, reconnect tickets and admin force-login are unaffected.
@@ -537,6 +580,10 @@ After building, run `python3 -B tests/disconnect.py` from the auth directory
 in this workspace. It uses the shared Java bot and a temporary loopback
 server. It inspects saved player NBT before reconnecting, restarts the
 server and checks password and session restoration.
+
+Run `python3 -B tests/migration.py /path/to/0.12.10.wasm` to test upgrading a disposable enrolled account.
+
+Run `python3 -B tests/backups.py` for rotation, restore confirmation, corruption handling and offline recovery.
 
 Run `python3 -B tests/permissions.py` with a sibling PumpkinEssPerms release build to verify security grants and offline protection.
 

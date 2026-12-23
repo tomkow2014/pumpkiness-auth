@@ -144,7 +144,9 @@ impl Plugin for PumpkinEssAuth {
         scheduler::schedule_repeating_task(20, 20, move |_| {
             let gate = gate.clone();
             async move {
-                gate.0.lock().unwrap().has_expired(Instant::now());
+                let mut state = gate.0.lock().unwrap();
+                state.has_expired(Instant::now());
+                state.backup_tick(Instant::now());
             }
         });
         Ok(())
