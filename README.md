@@ -3,6 +3,13 @@
 Local password registration and login for Pumpkin `0.3.0+26.4-26.70`.
 Runs independently of PumpkinEss and needs no external account service.
 
+## Plugin integration
+
+The [read-only IPC API](AUTH_API.md) supports UUID queries, authenticated
+player snapshots and event subscriptions. Only PumpkinEss is allowed by
+default. Enable its integration separately in PumpkinEss under
+`[integrations.auth]`. Auth works independently.
+
 ## Play
 
 | Command | What happens |
@@ -283,7 +290,7 @@ cargo test --locked --release
 2. For a standalone offline Java server, set `online_mode = false` in the
    existing `[networking.java]` section of `pumpkin.toml`. Keep access private
    during setup. Approve `fs.write.data` when loading the plugin.
-3. Verify `Loaded pumpkinessauth (0.13.0)` and test the login gate before
+3. Verify `Loaded pumpkinessauth (0.14.0)` and test the login gate before
    allowing players in. Have trusted players claim existing names first,
    especially staff. Anyone who connects first can claim an unregistered name.
 
@@ -358,6 +365,10 @@ ignore_native_ops = false  # Ignore server OP status for 2FA requirements, 2FA r
 ignore_security_permissions = false  # Ignore all pumpkinessauth:security.* grants, including those from *
 show_ips = false
 allow_unregister = false  # Allow players to delete their login account. Minecraft player data stays intact.
+
+[api]
+enabled = true
+allowed_plugins = ["pumpkiness"]  # Exact plugin names allowed to read authentication status and events
 
 [login_effects]
 action_bar = true
@@ -582,6 +593,8 @@ server. It inspects saved player NBT before reconnecting, restarts the
 server and checks password and session restoration.
 
 Run `python3 -B tests/migration.py /path/to/0.12.10.wasm` to test upgrading a disposable enrolled account.
+
+Run `python3 -B tests/integration.py` with a sibling PumpkinEss release build to exercise both plugins together.
 
 Run `python3 -B tests/backups.py` for rotation, restore confirmation, corruption handling and offline recovery.
 

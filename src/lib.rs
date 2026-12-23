@@ -32,7 +32,7 @@ fn log_error(message: &str) {
     eprintln!("{message}");
 }
 
-struct PumpkinEssAuth;
+struct PumpkinEssAuth(std::sync::OnceLock<Gate>);
 struct Unavailable;
 const OFFLINE: &str = "Authentication unavailable. Please contact staff.";
 
@@ -81,7 +81,20 @@ struct Gate(Arc<Mutex<State>>);
 
 impl Plugin for PumpkinEssAuth {
     fn new() -> Self {
-        Self
+        Self(Default::default())
+    }
+    async fn handle_ipc_message(
+        &self,
+        sender: String,
+        message: Vec<u8>,
+    ) -> Result<Vec<u8>, String> {
+        self.0
+            .get()
+            .ok_or("unavailable")?
+            .0
+            .lock()
+            .unwrap()
+            .api(&sender, &message)
     }
 
     fn metadata(&self) -> PluginMetadata {
@@ -117,6 +130,7 @@ impl Plugin for PumpkinEssAuth {
         };
         let gate = Gate(Arc::new(Mutex::new(state)));
         commands::register(&context, &gate).await?;
+        self.0.set(gate.clone()).map_err(|_| "Already loaded")?;
         macro_rules! listen {
             ($($event:ty),*) => {$(context.register_event_handler::<$event, _>(gate.clone(), EventPriority::Highest, true);)*}
         }

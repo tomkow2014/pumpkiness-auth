@@ -310,6 +310,7 @@ impl State {
             .accounts
             .remove(key)
             .ok_or("No account for that name.")?;
+        self.emit("unregistered", account.uuid.clone(), None);
         if let Some(id) = account.uuid {
             self.bound_ids.remove(&id);
         }

@@ -172,6 +172,11 @@ impl State {
         })
     }
     fn failed_factor(&mut self, name: &str, now: Instant) -> String {
+        self.emit(
+            "authentication_failed",
+            self.accounts.get(name).and_then(|a| a.uuid.clone()),
+            None,
+        );
         let cfg = &self.config.two_factor.failed_attempts;
         let limits = crate::config::FailedLogins {
             limit: cfg.limit,
@@ -276,6 +281,15 @@ impl State {
         recovery: bool,
     ) -> Result<(), String> {
         let pending = self.factors.pending.get(&id);
+        let method = pending.map(|p| {
+            if p.forced {
+                "forced"
+            } else if p.registered {
+                "registration"
+            } else {
+                "password"
+            }
+        });
         let password_login = pending.is_some_and(|p| !p.forced && !p.registered);
         let resume = pending.is_some_and(|p| !p.forced && !p.enroll)
             && (!recovery || self.config.two_factor.sessions.allow_recovery_login);
@@ -297,7 +311,12 @@ impl State {
         if recovery {
             self.factors.recovered += 1;
         }
-        self.disconnect(id);
+        if let Some(method) = method {
+            self.disconnect(id);
+            self.feed.methods.insert(id, method);
+        } else {
+            self.factors.clear(id);
+        }
         self.sessions.insert(
             id,
             if resume {

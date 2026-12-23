@@ -5,6 +5,7 @@ use std::{fs, io, path::Path};
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub administration: Administration,
+    pub api: crate::state::api::Config,
     pub messages: std::collections::BTreeMap<String, String>,
     pub languages: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
     pub ip_limits: IpLimits,
@@ -90,6 +91,9 @@ fn commented(input: &str) -> String {
             && let Some((key, _)) = line.split_once(" = ")
         {
             let hint = match (section, key) {
+                ("api", "allowed_plugins") => {
+                    "Exact plugin names allowed to read authentication status and events"
+                }
                 ("backups", "enabled") => {
                     "Create automatic backups when account or lockout data changes"
                 }

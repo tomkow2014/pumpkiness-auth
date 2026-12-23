@@ -1,4 +1,5 @@
 mod administration;
+pub mod api;
 pub(crate) mod storage;
 pub mod two_factor;
 use administration::{Activity, Confirmation};
@@ -64,6 +65,7 @@ struct Reconnect {
 }
 
 pub struct State {
+    feed: api::Feed,
     pub visuals: crate::dialogs::Visuals,
     pub factors: Factors,
     activity: Activity,
@@ -95,6 +97,7 @@ impl State {
         let (store, accounts) =
             storage::Store::load(&directory, &config.backups).map_err(io::Error::other)?;
         Ok(Self {
+            feed: Default::default(),
             visuals: Default::default(),
             factors: Factors::load(store.clone())?,
             activity: Activity::default(),
@@ -148,6 +151,9 @@ impl State {
         self.confirmations.clear();
         self.visuals.forms.clear();
         self.backups = Default::default();
+        if config.api != self.config.api {
+            self.reset_feed();
+        }
         self.config = config;
         if !self.config.two_factor.enabled {
             // A pending challenge is not an authenticated session, even after a forced login.
@@ -180,6 +186,8 @@ impl State {
         self.addresses.remove(&entity);
         self.kicks.remove(&entity);
         self.deadlines.remove(&entity);
+        self.end_login(entity);
+        self.feed.players.remove(&entity);
         let session = self.sessions.remove(&entity);
         let Some(ip) = ip.filter(|_| can_resume) else {
             return;
@@ -236,6 +244,7 @@ impl State {
         now: Instant,
     ) -> &'static str {
         let prompt = self.join(entity, name, now);
+        self.feed.players.insert(entity, uuid.to_owned());
         if let Some(ticket) = self.reconnects.remove(name)
             && self.store.available()
             && self.may_resume(entity, name)
@@ -246,6 +255,7 @@ impl State {
             if let Err(message) = self.check_capacity(entity) {
                 return message;
             }
+            self.feed.methods.insert(entity, "session");
             self.activity.restored += 1;
             self.waiting.remove(&entity);
             self.deadlines.remove(&entity);
@@ -262,6 +272,7 @@ impl State {
         self.confirmations.remove(&Some(entity));
         self.waiting.remove(&entity);
         self.verifying.remove(&entity);
+        self.end_login(entity);
         self.sessions.remove(&entity);
         self.deadlines.remove(&entity);
     }
@@ -434,6 +445,7 @@ impl State {
         };
         account.set_password(password)?;
         self.save(None, name, account)?;
+        self.emit("registered", self.accounts[name].uuid.clone(), None);
         self.activity.registrations += 1;
         self.retries.remove(name);
         Ok(())
@@ -494,6 +506,14 @@ impl State {
         self.waiting.remove(&entity);
         self.deadlines.remove(&entity);
         self.reconnects.remove(name);
+        self.feed.methods.insert(
+            entity,
+            if verified.is_some() {
+                "password"
+            } else {
+                "forced"
+            },
+        );
         self.sessions.insert(
             entity,
             if verified.is_some() {
@@ -530,6 +550,7 @@ impl State {
         }
         account.set_password(password)?;
         self.save(Some(&key), &key, account)?;
+        self.emit("password_changed", self.accounts[&key].uuid.clone(), None);
         self.reconnects.remove(&key);
         if let Err(e) = self.locks.clear_account(&key) {
             crate::log_error(&format!("Cannot clear authentication lockout: {e}"));
@@ -679,6 +700,7 @@ impl State {
                 }
                 self.waiting.remove(&entity);
                 self.deadlines.remove(&entity);
+                self.feed.methods.insert(entity, "registration");
                 self.sessions.insert(entity, Session::Authenticated);
                 Ok(Action::Done("Registered and signed in."))
             }
@@ -767,6 +789,7 @@ impl Checked<'_> {
             if error == UNAVAILABLE {
                 return Err(error);
             }
+            state.player_event("authentication_failed", entity);
             state.activity.failed += 1;
             let config = &state.config.failed_logins;
             let seconds = config
