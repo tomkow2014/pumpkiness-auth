@@ -109,11 +109,46 @@ fn commented(input: &str) -> String {
                 }
                 ("password", "block_common_passwords") => "Reject passwords on the built-in list",
                 ("names", "block_case_variants") => "Treat Steve and steve as the same name",
-                ("two_factor", "paused") => {
-                    "Pause enrollment and enforcement without deleting stored factors"
+                ("two_factor", "enabled") => {
+                    "Enable enrollment and enforcement. Disabling does not delete stored factors."
                 }
                 ("two_factor", "allow_enrollment") => {
-                    "Allow new enrollments. Existing factors remain enforced unless paused."
+                    "Allow new enrollments. Existing factors remain enforced unless 2fa is disabled."
+                }
+                ("two_factor", "issuer") => "Server name shown in the authenticator app",
+                ("two_factor", "require_all") => "Require every account to enroll at login",
+                ("two_factor", "require_operators") => {
+                    "Require operators to enroll even when require_all is false"
+                }
+                ("two_factor", "allow_recovery_codes") => {
+                    "Issue and accept single-use backup codes for login"
+                }
+                ("two_factor", "recovery_code_count") => {
+                    "Codes issued at setup or regeneration (1–32)"
+                }
+                ("two_factor", "setup_timeout_seconds") => {
+                    "Seconds to confirm setup before the setup key expires"
+                }
+                ("two_factor", "login_timeout_seconds") => {
+                    "Seconds to enter a code after password verification"
+                }
+                ("two_factor.failed_attempts", "limit") => {
+                    "Failed code attempts per account before a 2FA lockout"
+                }
+                ("two_factor.failed_attempts", "cooldown_seconds") => {
+                    "Seconds the account must wait before trying another code"
+                }
+                ("two_factor.sessions", "reconnect_seconds") => {
+                    "Seconds to rejoin from the same IP without signing in again (0 = off)"
+                }
+                ("two_factor.sessions", "allow_operators") => {
+                    "Allow operators to skip login on reconnect"
+                }
+                ("two_factor.sessions", "allow_recovery_login") => {
+                    "Allow reconnects without signing in after using a recovery code"
+                }
+                ("two_factor.administration", "operator_reset_console_only") => {
+                    "Only the server console can reset an operator’s 2FA"
                 }
                 ("administration", "show_ips") => {
                     "Record last login IP and show addresses in /pea info"
@@ -308,7 +343,23 @@ impl Config {
                     "Empty configuration",
                 ));
             }
-            toml::from_str(&input).map_err(io::Error::other)?
+            let mut table: toml::Table = toml::from_str(&input).map_err(io::Error::other)?;
+            // 0.12.1 used an inverted master switch.
+            if let Some(f) = table
+                .get_mut("two_factor")
+                .and_then(toml::Value::as_table_mut)
+                && let Some(old) = f.remove("paused")
+            {
+                let paused = old
+                    .as_bool()
+                    .ok_or_else(|| io::Error::other("two_factor.paused must be a boolean"))?;
+                if f.insert("enabled".into(), (!paused).into()).is_some() {
+                    return Err(io::Error::other(
+                        "Remove two_factor.paused when using enabled",
+                    ));
+                }
+            }
+            table.try_into().map_err(io::Error::other)?
         } else if legacy.try_exists()? {
             serde_yaml_ng::from_slice(&fs::read(&legacy)?)
                 .map_err(|e| io::Error::other(format!("{}: {e}", legacy.display())))?
@@ -328,7 +379,7 @@ impl Config {
             ));
         }
         let f = &config.two_factor;
-        if !f.paused && !f.allow_enrollment && (f.require_all || f.require_operators) {
+        if f.enabled && !f.allow_enrollment && (f.require_all || f.require_operators) {
             return Err(io::Error::other(
                 "Enable two_factor.allow_enrollment before requiring enrollment",
             ));
@@ -426,8 +477,7 @@ impl Password {
 #[derive(Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct TwoFactor {
-    pub paused: bool,
-    #[serde(alias = "enabled")]
+    pub enabled: bool,
     pub allow_enrollment: bool,
     pub issuer: String,
     pub require_all: bool,
@@ -443,7 +493,7 @@ pub struct TwoFactor {
 impl Default for TwoFactor {
     fn default() -> Self {
         Self {
-            paused: false,
+            enabled: false,
             allow_enrollment: false,
             issuer: "PumpkinEssAuth".into(),
             require_all: false,
@@ -535,6 +585,13 @@ mod tests {
         let path = std::env::temp_dir().join(format!("pumpkinessauth-{}.toml", std::process::id()));
         Config::load(&path).unwrap();
         let defaults = Config::load(&path).unwrap();
+        assert!(!defaults.two_factor.enabled && !defaults.two_factor.allow_enrollment);
+        for paused in [true, false] {
+            fs::write(&path, format!("[two_factor]\npaused = {paused}\n")).unwrap();
+            assert_eq!(Config::load(&path).unwrap().two_factor.enabled, !paused);
+        }
+        fs::write(&path, "[two_factor]\npaused = true\nenabled = true").unwrap();
+        assert!(Config::load(&path).is_err());
         assert_eq!(defaults.timeouts.login_seconds, 60);
         assert_eq!(defaults.cooldowns.register_seconds, 2);
         assert!(!defaults.sessions.allow_operators);

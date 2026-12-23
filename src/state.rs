@@ -166,7 +166,7 @@ impl State {
         }
         self.confirmations.clear();
         self.config = config;
-        if self.config.two_factor.paused {
+        if !self.config.two_factor.enabled {
             // A pending challenge is not an authenticated session, even after a forced login.
             let now = Instant::now();
             for (id, _) in std::mem::take(&mut self.factors.pending) {
@@ -489,7 +489,7 @@ impl State {
         {
             return Err("Account changed. Please retry.".into());
         }
-        let challenge = (!self.config.two_factor.paused && account.factor.is_some())
+        let challenge = (self.config.two_factor.enabled && account.factor.is_some())
             || self.required(entity, &account);
         if verified.is_some() && !challenge {
             account.last_login = Some(administration::timestamp());

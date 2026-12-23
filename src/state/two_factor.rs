@@ -82,13 +82,13 @@ impl State {
     }
     pub(super) fn required(&self, id: u32, a: &Account) -> bool {
         let cfg = &self.config.two_factor;
-        !cfg.paused
+        cfg.enabled
             && (a.require_factor
                 || cfg.require_all
                 || (cfg.require_operators && self.factors.operators.contains(&id)))
     }
     pub(super) fn session_seconds(&self, name: &str) -> u32 {
-        if !self.config.two_factor.paused && self.enrolled(name) {
+        if self.config.two_factor.enabled && self.enrolled(name) {
             self.config.two_factor.sessions.reconnect_seconds
         } else {
             self.config.sessions.reconnect_seconds
@@ -99,7 +99,7 @@ impl State {
             return false;
         };
         let op = self.factors.operators.contains(&id);
-        if !self.config.two_factor.paused && a.factor.is_some() {
+        if self.config.two_factor.enabled && a.factor.is_some() {
             !op || self.config.two_factor.sessions.allow_operators
         } else {
             !self.required(id, a) && (!op || self.config.sessions.allow_operators)
@@ -219,7 +219,7 @@ impl State {
         args: &[&str],
         now: Instant,
     ) -> Result<(), String> {
-        if self.config.two_factor.paused || !self.enrolled(name) {
+        if !self.config.two_factor.enabled || !self.enrolled(name) {
             return if args.is_empty() {
                 Ok(())
             } else {
@@ -306,8 +306,8 @@ impl State {
             return Err(self.prompt(name).into());
         }
         let a = self.accounts.get(name).ok_or("No account for that name.")?;
-        if self.config.two_factor.paused && !matches!(args, [] | ["status"]) {
-            return Err("2FA is paused on this server.".into());
+        if !self.config.two_factor.enabled && !matches!(args, [] | ["status"]) {
+            return Err("2FA is disabled on this server.".into());
         }
         let enrolling = challenge.is_some_and(|p| p.enroll);
         match args {
@@ -407,11 +407,11 @@ impl State {
 
     pub fn factor_info(&self, name: &str, id: Option<u32>, now: Instant) -> String {
         let a = &self.accounts[name];
-        let enabled = if self.config.two_factor.paused {
+        let enabled = if !self.config.two_factor.enabled {
             if a.factor.is_some() {
-                "Paused (enrolled)"
+                "Disabled on server (enrolled)"
             } else {
-                "Paused"
+                "Disabled on server"
             }
         } else if a.factor.is_some() {
             "Enabled"
@@ -445,8 +445,8 @@ impl State {
         args: &[&str],
         now: Instant,
     ) -> Result<bool, String> {
-        if self.config.two_factor.paused {
-            return Err("2FA is paused on this server.".into());
+        if !self.config.two_factor.enabled {
+            return Err("2FA is disabled on this server.".into());
         }
         let mut a = self
             .accounts
@@ -501,6 +501,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pea-optional-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         let mut s = State::load(dir.clone()).unwrap();
+        s.config.two_factor.enabled = true;
         s.config.two_factor.allow_enrollment = true;
         s.config.failed_logins.hashes_per_second = 0;
         let now = Instant::now();
@@ -556,7 +557,7 @@ mod tests {
     fn policy_sessions_lockouts_and_key_loss() {
         let dir = std::env::temp_dir().join(format!("pea-factor-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
-        fs::write(dir.join("config.toml"),"[two_factor]\nenabled=true\nrequire_operators=true\n[sessions]\nallow_operators=true\n").unwrap();
+        fs::write(dir.join("config.toml"),"[two_factor]\nenabled=true\nallow_enrollment=true\nrequire_operators=true\n[sessions]\nallow_operators=true\n").unwrap();
         let mut s = State::load(dir.clone()).unwrap();
         let now = Instant::now();
         let ip = Some("192.0.2.1".parse().unwrap());

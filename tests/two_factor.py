@@ -44,6 +44,9 @@ def run(root):
     config = directory / "config.toml"
     accounts = directory / "accounts-v1.json"
     with start(root) as (port, console, logs), connect(port) as (bot, events):
+        defaults = config.read_text().split("[two_factor]\n", 1)[1].split("[administration]", 1)[0]
+        assert defaults.startswith("enabled = false  #")
+        assert all("  #" in line for line in defaults.splitlines() if " = " in line)
         expect(events, "Register with")
         bot.command("register test-only-123 test-only-123")
         expect(events, "Registered and signed in")
@@ -52,9 +55,9 @@ def run(root):
         bot.command("pea 2fa disable test-only-123")
         expect(events, "Use /pea 2fa disable <password> <code>.")
         bot.command("pea 2fa enable test-only-123")
-        expect(events, "enrollment is disabled")
+        expect(events, "2FA is disabled")
         assert not (directory / "master.key").exists()
-        config.write_text("[two_factor]\nenabled = true\n")
+        config.write_text("[two_factor]\nenabled = true\nallow_enrollment = true\n")
         console("pea reload")
         expect(logs, "configuration reloaded")
         console("pea require2fa Tester")
@@ -80,7 +83,7 @@ def run(root):
         bot.command("changepassword test-only-123 test-only-456")
         expect(events, "six-digit")
         assert len(json.loads(accounts.read_text())["Tester"]["factor"]["recovery"]) == 8
-    config.write_text("[two_factor]\nenabled = false\n")
+    config.write_text("[two_factor]\nenabled = true\nallow_enrollment = false\n")
     with start(root) as (port, console, logs):
         with connect(port) as (bot, events):
             expect(events, "Sign in with")
@@ -103,7 +106,7 @@ def run(root):
         bot.command("login test-only-123")
         expect(events, "authenticator code")
         original = json.loads(accounts.read_text())["Tester"]["factor"]
-        config.write_text("[two_factor]\npaused = true\nallow_enrollment = true\nrequire_all = true\n")
+        config.write_text("[two_factor]\nenabled = false\nallow_enrollment = true\nrequire_all = true\n")
         console("pea reload")
         expect(logs, "configuration reloaded")
         bot.command("2fa")
@@ -111,11 +114,11 @@ def run(root):
         bot.command("login test-only-123")
         expect(events, "Signed in.")
         bot.command("pea 2fa status")
-        expect(events, "Paused (enrolled)")
+        expect(events, "Disabled on server (enrolled)")
         bot.command("pea 2fa enable test-only-123")
-        expect(events, "2FA is paused")
+        expect(events, "2FA is disabled")
         assert json.loads(accounts.read_text())["Tester"]["factor"] == original
-        config.write_text("[two_factor]\npaused = false\nallow_enrollment = false\n")
+        config.write_text("[two_factor]\nenabled = true\nallow_enrollment = false\n")
         console("pea reload")
         expect(logs, "configuration reloaded")
         bot.command("logout")
