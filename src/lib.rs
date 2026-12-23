@@ -1,5 +1,6 @@
 mod commands;
 mod config;
+mod factor;
 mod feedback;
 mod limits;
 
@@ -169,13 +170,12 @@ impl EventHandler<PlayerJoinEvent> for Gate {
             .lock()
             .unwrap()
             .set_address(event.player.as_entity().get_id(), address);
-        let ip = if !self.0.lock().unwrap().config.sessions.allow_operators
-            && server.get_op_manager().is_op(event.player.get_id())
-        {
-            None
-        } else {
-            address
-        };
+        let op = server.get_op_manager().is_op(event.player.get_id());
+        self.0
+            .lock()
+            .unwrap()
+            .set_operator(event.player.as_entity().get_id(), op);
+        let ip = address;
         let prompt = self.0.lock().unwrap().connect(
             event.player.as_entity().get_id(),
             &event.player.get_name(),
@@ -262,6 +262,31 @@ impl EventHandler<PlayerCommandPreprocessEvent> for Gate {
                 return;
             }
         }
+        let op = server.get_op_manager().is_op(player.get_id());
+        self.0.lock().unwrap().set_operator(id, op);
+        if verb == "2fa" {
+            let prefix = if prefixed { "/pea 2fa" } else { "/2fa" };
+            let args = command.split_whitespace().skip(1).collect::<Vec<_>>();
+            let name = player.get_name();
+            let (pending, result) = {
+                let mut state = self.0.lock().unwrap();
+                let pending = state.factors.pending.get(&id).map(|c| c.registered);
+                (pending, state.two_factor(id, &name, &args, Instant::now()))
+            };
+            match result {
+                Ok(reply) => {
+                    if let Some(registered) = pending
+                        && !self.locked(player)
+                        && !self.restore(&server, player, registered).await
+                    {
+                        return;
+                    }
+                    self.factor_reply(player, prefix, reply);
+                }
+                Err(error) => self.tell(player, &error.replace("/2fa", prefix), true),
+            }
+            return;
+        }
         if verb == "unregister" {
             if self.locked(player)
                 || !player
@@ -275,8 +300,10 @@ impl EventHandler<PlayerCommandPreprocessEvent> for Gate {
                 );
                 return;
             }
-            let mut args = command.split_whitespace().skip(1);
-            let Some(input) = args.next().filter(|_| args.next().is_none()) else {
+            let input = command
+                .split_once(char::is_whitespace)
+                .map_or("", |(_, args)| args.trim());
+            if input.is_empty() {
                 let usage = if prefixed {
                     "Use /pea unregister <password>."
                 } else {
@@ -349,6 +376,15 @@ impl EventHandler<PlayerCommandPreprocessEvent> for Gate {
         }
         match result {
             Ok(message) => {
+                if self.locked(player) && verb != "logout" {
+                    self.update_bar(player, Instant::now());
+                    self.tell(
+                        player,
+                        &message.replace("/2fa", if prefixed { "/pea 2fa" } else { "/2fa" }),
+                        false,
+                    );
+                    return;
+                }
                 if verb == "logout" {
                     self.protect(player).await;
                 } else if verb != "changepassword"

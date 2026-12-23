@@ -13,6 +13,18 @@ use pumpkin_plugin_api::{
 use std::time::Instant;
 
 const COMMANDS: &[(&str, &str, &str)] = &[
+    ("2fa", "Set up or verify an authenticator", "code"),
+    (
+        "reset2fa",
+        "Reset an authenticator with confirmation",
+        "player",
+    ),
+    ("require2fa", "Require authenticator enrollment", "player"),
+    (
+        "unrequire2fa",
+        "Remove an individual enrollment requirement",
+        "player",
+    ),
     ("login", "Sign in to your account", "password"),
     ("register", "Register a local account", "password confirm"),
     ("unregister", "Delete your own account", "password"),
@@ -52,6 +64,9 @@ fn help_lines() -> impl Iterator<Item = (&'static str, String)> {
             for arg in args.split_whitespace() {
                 usage.push_str(&format!(" <{arg}>"));
             }
+            if matches!(verb, "changepassword" | "unregister") {
+                usage.push_str(" [2fa-code]");
+            }
             if verb == "login" {
                 usage.push_str(" (alias /l)");
             }
@@ -64,7 +79,17 @@ fn help_lines() -> impl Iterator<Item = (&'static str, String)> {
 }
 
 pub fn privileged(verb: &str) -> bool {
-    matches!(verb, "reload" | "info" | "stats" | "unlock" | "unlockip") || verb.starts_with("force")
+    matches!(
+        verb,
+        "reset2fa"
+            | "require2fa"
+            | "unrequire2fa"
+            | "reload"
+            | "info"
+            | "stats"
+            | "unlock"
+            | "unlockip"
+    ) || verb.starts_with("force")
 }
 
 pub async fn manage(gate: &Gate, player: &Player, verb: &str, extra: bool) {
@@ -146,6 +171,51 @@ pub async fn admin(
     let online = target
         .as_ref()
         .map(|p| (p.as_entity().get_id(), uuid::to_string(p.get_id())));
+    if let Some(player) = &target {
+        let op = server.get_op_manager().is_op(player.get_id());
+        gate.0
+            .lock()
+            .unwrap()
+            .set_operator(player.as_entity().get_id(), op);
+    }
+    if matches!(verb, "reset2fa" | "require2fa" | "unrequire2fa") {
+        let ops = server.get_op_manager().list_ops();
+        let actor_id = actor.map(|p| p.as_entity().get_id());
+        {
+            let mut state = gate.0.lock().unwrap();
+            if verb == "reset2fa"
+                && actor.is_some()
+                && state
+                    .config
+                    .two_factor
+                    .administration
+                    .operator_reset_console_only
+                && ops.iter().any(|op| {
+                    op.name.eq_ignore_ascii_case(name)
+                        || state.account_uuid(name) == Some(uuid::to_string(op.uuid).as_str())
+                })
+            {
+                return Err("Only the console can reset an operator's 2FA.".into());
+            }
+            if !state.manage_factor(actor_id, verb, name, &args, now)? {
+                return Ok(format!(
+                    "Confirm within 30s with /pea reset2fa {name} confirm."
+                ));
+            }
+            if let Some((id, _)) = online {
+                state.join(id, name, now);
+            }
+        }
+        if let Some(player) = target {
+            gate.protect(&player).await;
+            gate.tell(
+                &player,
+                "2FA policy changed. Sign in again with /login <password>.",
+                false,
+            );
+        }
+        return Ok(format!("{name}: 2FA settings updated."));
+    }
     if verb == "info" {
         let (mut text, shared) = gate
             .0
@@ -166,6 +236,14 @@ pub async fn admin(
         return Ok(text);
     }
     if verb == "forceunregister" {
+        if let Some(player) = actor
+            && !player
+                .has_permission(permission("forceunregister2fa"))
+                .await
+            && gate.0.lock().unwrap().enrolled(name)
+        {
+            return Err("Additional permission required to remove a 2FA account.".into());
+        }
         if !matches!(args.as_slice(), [] | ["confirm"]) {
             return Err("Use /pea forceunregister <player> [confirm].".into());
         }
@@ -377,6 +455,11 @@ pub async fn register(context: &Context, gate: &Gate) -> Result<(), String> {
         .then(CommandNode::literal("reload").execute(handler("reload", "")));
     for (name, description, argument) in COMMANDS.iter().copied().chain([
         ("pea", "Use PumpkinEssAuth commands", ""),
+        (
+            "forceunregister2fa",
+            "Delete an account protected by 2FA",
+            "",
+        ),
         ("reload", RELOAD, ""),
     ]) {
         let permission = permission(name);
@@ -390,7 +473,53 @@ pub async fn register(context: &Context, gate: &Gate) -> Result<(), String> {
             },
             children: vec![],
         })?;
-        if matches!(name, "pea" | "reload") {
+        if matches!(name, "pea" | "reload" | "forceunregister2fa") {
+            continue;
+        }
+        if name == "2fa" {
+            let mut standalone =
+                Command::new(&["2fa".into()], description).execute(handler(name, ""));
+            let mut nested = CommandNode::literal(name).execute(handler(name, ""));
+            for (sub, params) in [
+                ("enable", "password"),
+                ("confirm", "code"),
+                ("recover", "code"),
+                ("status", ""),
+                ("cancel", ""),
+                ("disable", "password code"),
+                ("regenerate", "password code"),
+            ] {
+                let node = || {
+                    let mut literal = CommandNode::literal(sub);
+                    if params.is_empty() {
+                        return literal.execute(handler(name, ""));
+                    }
+                    let mut child = None;
+                    for arg in params.split_whitespace().rev() {
+                        let part = CommandNode::argument(
+                            arg,
+                            &ArgumentType::String(StringType::SingleWord),
+                        );
+                        child = Some(if let Some(last) = child {
+                            part.then(last)
+                        } else {
+                            part.execute(handler(name, params))
+                        });
+                    }
+                    literal = literal.then(child.unwrap());
+                    literal
+                };
+                standalone = standalone.then(node());
+                nested = nested.then(node());
+            }
+            let code = || {
+                CommandNode::argument("code", &ArgumentType::String(StringType::SingleWord))
+                    .execute(handler(name, "code"))
+            };
+            root = root.then(nested.then(code()));
+            context
+                .register_command(standalone.then(code()), permission)
+                .await;
             continue;
         }
         let mut names: Vec<String> = vec![name.into()];

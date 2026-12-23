@@ -1,4 +1,5 @@
 mod administration;
+pub mod two_factor;
 use administration::{Activity, Confirmation};
 use std::{
     collections::{HashMap, HashSet},
@@ -8,6 +9,7 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
+use two_factor::Factors;
 
 use crate::{
     config::Config,
@@ -23,6 +25,10 @@ const UNAVAILABLE: &str = "Authentication unavailable. Please contact staff.";
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Account {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    factor: Option<crate::factor::Factor>,
+    #[serde(default)]
+    require_factor: bool,
     #[serde(default)]
     registered: Option<String>,
     #[serde(default)]
@@ -58,6 +64,7 @@ struct Reconnect {
 }
 
 pub struct State {
+    pub factors: Factors,
     activity: Activity,
     confirmations: HashMap<Option<u32>, Confirmation>,
     waiting: HashMap<u32, (bool, u32)>,
@@ -113,6 +120,7 @@ impl State {
             fs::write(marker, b"populated")?;
         }
         Ok(Self {
+            factors: Factors::load(&directory, &accounts)?,
             activity: Activity::default(),
             confirmations: HashMap::new(),
             waiting: HashMap::new(),
@@ -139,12 +147,19 @@ impl State {
         // Missing settings during a manual reload should not reset a live server.
         fs::metadata(&path)?;
         let config = Config::load(&path)?;
-        if config.sessions.reconnect_seconds != self.config.sessions.reconnect_seconds
+        if config.two_factor != self.config.two_factor {
+            self.factors.setups.clear();
+            self.factors.resets.clear();
+        }
+        if config.two_factor != self.config.two_factor
+            || config.sessions.reconnect_seconds != self.config.sessions.reconnect_seconds
             || config.sessions.allow_operators != self.config.sessions.allow_operators
         {
             self.reconnects.clear();
             for session in self.sessions.values_mut() {
-                if matches!(session, Session::Restored(_)) {
+                if config.two_factor != self.config.two_factor
+                    || matches!(session, Session::Restored(_))
+                {
                     *session = Session::NonResumable;
                 }
             }
@@ -159,18 +174,23 @@ impl State {
     }
 
     pub fn leave(&mut self, entity: u32, name: &str, ip: Option<IpAddr>, now: Instant) {
+        self.factors.clear(entity);
         self.confirmations.remove(&Some(entity));
         self.waiting.remove(&entity);
         self.verifying.remove(&entity);
+        let can_resume = self.may_resume(entity, name);
+        self.factors.operators.remove(&entity);
         self.bars.remove(&entity);
         self.addresses.remove(&entity);
         self.kicks.remove(&entity);
         self.deadlines.remove(&entity);
         let session = self.sessions.remove(&entity);
-        let Some(ip) = ip else { return };
+        let Some(ip) = ip.filter(|_| can_resume) else {
+            return;
+        };
         let expires = match session {
             Some(Session::Authenticated) => {
-                now + Duration::from_secs(self.config.sessions.reconnect_seconds.into())
+                now + Duration::from_secs(self.session_seconds(name).into())
             }
             // Repeated disconnects must not extend a password-free session.
             Some(Session::Restored(until)) => until,
@@ -221,6 +241,7 @@ impl State {
     ) -> &'static str {
         let prompt = self.join(entity, name, now);
         if let Some(ticket) = self.reconnects.remove(name)
+            && self.may_resume(entity, name)
             && now < ticket.expires
             && Some(ticket.ip) == ip
             && self.accounts.get(name).and_then(|a| a.uuid.as_deref()) == Some(uuid)
@@ -239,6 +260,7 @@ impl State {
     }
 
     pub fn disconnect(&mut self, entity: u32) {
+        self.factors.clear(entity);
         self.confirmations.remove(&Some(entity));
         self.waiting.remove(&entity);
         self.verifying.remove(&entity);
@@ -275,6 +297,7 @@ impl State {
         if let Err(e) = self.locks.expire(now) {
             crate::log_error(&format!("Cannot prune authentication lockouts: {e}"));
         }
+        self.factors.expire(now);
         self.confirmations.retain(|_, c| c.until > now);
         self.reconnects.retain(|_, ticket| ticket.expires > now);
         self.retries.retain(|_, until| *until > now);
@@ -411,6 +434,8 @@ impl State {
         };
         self.reserve(1)?;
         let mut account = Account {
+            factor: None,
+            require_factor: false,
             registered: Some(administration::timestamp()),
             last_login: None,
             last_ip: None,
@@ -449,7 +474,8 @@ impl State {
         {
             return Err("Account changed. Please retry.".into());
         }
-        if verified.is_some() {
+        let challenge = account.factor.is_some() || self.required(entity, &account);
+        if verified.is_some() && !challenge {
             account.last_login = Some(administration::timestamp());
             account.last_ip = self
                 .addresses
@@ -457,7 +483,7 @@ impl State {
                 .copied()
                 .filter(|_| self.config.administration.show_ips);
         }
-        if !account.exact_name || account.uuid.is_none() || verified.is_some() {
+        if !account.exact_name || account.uuid.is_none() || (verified.is_some() && !challenge) {
             account.uuid = Some(uuid);
             account.exact_name = true;
             self.save(Some(&key), name, account)?;
@@ -466,6 +492,10 @@ impl State {
             crate::log_error(&format!("Cannot clear authentication lockout: {e}"));
         }
         self.retries.remove(&key);
+        if challenge {
+            self.challenge(entity, name, verified.is_none(), false, Instant::now());
+            return Ok(());
+        }
         if verified.is_some() {
             self.activity.logins += 1;
         }
@@ -542,7 +572,9 @@ impl State {
                 let (id, uuid) = online.ok_or("Player must be online.")?;
                 self.check_capacity(id)?;
                 self.finish_login(id, name, uuid, None)?;
-                return Ok("Signed in by an administrator.");
+                return Ok(self
+                    .factor_prompt(id)
+                    .unwrap_or("Signed in by an administrator."));
             }
             ("forcelogout", []) => {
                 if online.is_none() && self.reconnects.remove(name).is_some() {
@@ -619,8 +651,10 @@ impl State {
                     Ok(Action::Done("Signed out. Use /login <password>."))
                 }
                 ("logout", _) => Err("Use /logout.".into()),
-                ("changepassword", [old, new]) => {
+                ("changepassword", [old, new, ..]) => {
+                    self.sensitive(entity, name, &args[2..], now)?;
                     self.change(name, Some(old), new, now)?;
+                    self.factors.clear(entity);
                     self.sessions.insert(entity, Session::NonResumable);
                     Ok(Action::Done("Password changed."))
                 }
@@ -631,6 +665,9 @@ impl State {
         if self.expired(entity, now) {
             return Err("Authentication timed out. Please reconnect.".into());
         }
+        if let Some(prompt) = self.factor_prompt(entity) {
+            return Err(prompt.into());
+        }
         let key = self.lookup(name).map(str::to_owned);
         match (verb.as_str(), args.as_slice(), key) {
             ("register", [password, confirm], None) => {
@@ -640,6 +677,10 @@ impl State {
                     return Err("Passwords do not match.".into());
                 }
                 self.register(name, Some(uuid), password, Some(entity))?;
+                if self.required(entity, &self.accounts[name]) {
+                    self.challenge(entity, name, false, true, now);
+                    return Ok(Action::Done(two_factor::ENROLL));
+                }
                 self.waiting.remove(&entity);
                 self.deadlines.remove(&entity);
                 self.sessions.insert(entity, Session::Authenticated);
@@ -740,7 +781,9 @@ impl Checked<'_> {
             return Err(message);
         }
         state.finish_login(entity, &name, uuid, Some(salt))?;
-        Ok("Signed in. Welcome back!")
+        Ok(state
+            .factor_prompt(entity)
+            .unwrap_or("Signed in. Welcome back!"))
     }
 }
 

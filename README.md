@@ -29,6 +29,85 @@ confirm with `/pea unregister confirm`. The plugin does not suggest password val
 Until login, it cancels other commands and listens for movement, chat,
 block changes, interactions, item drops and inventory events to cancel them.
 
+## Two-factor authentication
+
+**Off by default.** To allow enrollment, set `enabled = true` in
+`[two_factor]` and run `/pea reload`. Existing enrolled accounts always
+need their second factor, even after new enrollment is disabled.
+
+### Player commands
+
+Both `/2fa` and `/pea 2fa` work. Keep the setup key, setup link and recovery
+codes private. Anyone with the setup secret can generate the same codes.
+Use an encrypted connection and avoid recording chat or command history.
+
+1. Sign in, then run `/2fa enable <password>`. Copy the setup key into an
+   authenticator app, or import the setup link in an app that accepts
+   `otpauth://` URIs. The plugin generates both locally.
+2. Enter `/2fa confirm <code>` with the six digits from your app. A setup
+   expires after five minutes by default. Use `/2fa cancel` to discard it.
+3. Save the eight recovery codes somewhere safe outside Minecraft. Click each
+   code to copy it, or use **Copy all codes**. They are displayed only once.
+4. At the next password login, use `/2fa <code>`. If you just used the same
+   code for setup, wait for a fresh one. The countdown, inventory protection,
+   permission restrictions and command gate remain active until verification.
+
+| Command | Effect |
+| --- | --- |
+| `/2fa` or `/2fa status` | Show the next step or the current status and remaining recovery count. |
+| `/2fa recover <recovery-code>` | Use a single recovery code after the password. This leaves 2FA enabled. |
+| `/2fa regenerate <password> <code>` | Replace all recovery codes using a fresh authenticator code. |
+| `/2fa disable <password> <code>` | Remove optional 2FA using a fresh authenticator code. |
+| `/changepassword <old> <new> <code>` | Change an enrolled account's password. |
+| `/unregister <password> <code>` | Request self-deletion when permitted. The existing confirmation still applies. |
+
+Use a fresh authenticator code for each sensitive operation. Recovery codes
+work only at login. If you lose your device, contact staff for a reset.
+
+### Policy and recovery
+
+The following commands are console or level-4 by default, with individual
+`pumpkinessauth:command.<verb>` permissions.
+
+| Command | Effect |
+| --- | --- |
+| `/pea require2fa <player>` | Require enrollment at login. New enrollment must be enabled. |
+| `/pea unrequire2fa <player>` | Remove only the individual requirement. Existing factors and global policies remain. |
+| `/pea reset2fa <player>` | Request a reset. Repeat with `confirm` within 30 seconds to erase the factor and all recovery codes. |
+
+Verify account ownership before resetting. Operator resets are console-only
+by default. A reset preserves the password and enrollment requirement, so
+keep enrollment available for players who need to enroll again. A policy
+change or reset signs the target out. Global policies apply at the next
+login. Remove requirements before closing enrollment to avoid locking out
+unenrolled players. Required accounts remain restricted during enrollment.
+
+`/pea forcelogin` skips only the password. Password resets preserve 2FA.
+`/pea unlock` clears both account penalties. Deleting an enrolled account
+requires `pumpkinessauth:command.forceunregister2fa` in addition to the usual
+permission. `/pea info` and `/pea stats` include 2FA status and activity.
+No admin command reveals setup secrets or recovery codes.
+
+### Storage and backups
+
+The plugin uses six-digit TOTP (HMAC-SHA1, 30-second steps, one adjacent
+step either way). Keep the server clock synchronized. The last accepted
+step and recovery code consumption are saved before unlocking the player.
+Three failed attempts block 2FA verification for 60 seconds by default.
+Account lockouts persist in `two-factor-lockouts.json`.
+
+Each account has a random 20-byte secret encrypted using XChaCha20-Poly1305.
+Only SHA-256 hashes of the random 120-bit recovery codes are stored.
+Back up `accounts-v1.json` and the matching **master.key** securely. The
+32-byte key is generated on first setup. Keep a separate private backup.
+Anyone with the database and key can recover the authenticator secrets.
+Before the first enrollment you may instead provide a stable 32-byte key
+as unpadded uppercase Base32 in the plugin's `PUMPKINESSAUTH_MASTER_KEY`
+environment variable. This takes precedence over the file. Never switch keys
+once accounts are enrolled. If decryption fails at startup the plugin
+refuses connections until the correct data and key are restored. Do not
+downgrade to a pre-2FA build with enrolled accounts.
+
 ## Login effects
 
 After restoring the player, PumpkinEssAuth displays a fading greeting above
@@ -38,6 +117,12 @@ on registration, session restoration and forced login. Disable any of them
 individually under `login_effects`. Chat feedback stays visible.
 
 ## Reconnect sessions
+
+Enrolled accounts use `two_factor.sessions` independently of the ordinary
+session settings. Operators and recovery logins must sign in again by default.
+Setup, disabling 2FA, regenerating recovery codes and forced login never
+issue reconnect tickets. Set `two_factor.sessions.reconnect_seconds = 0` to
+require fresh credentials on every connection.
 
 After registration or password login, a disconnect starts a two-minute
 window. Rejoin with the same exact name, UUID and IP address to resume.
@@ -124,7 +209,7 @@ cargo test --locked --release
 2. For a standalone offline Java server, set `online_mode = false` in the
    existing `[networking.java]` section of `pumpkin.toml`. Keep access private
    during setup. Approve `fs.write.data` when loading the plugin.
-3. Verify `Loaded pumpkinessauth (0.11.2)` and test the login gate before
+3. Verify `Loaded pumpkinessauth (0.12.0)` and test the login gate before
    allowing players in. Have trusted players claim existing names first,
    especially staff. Anyone who connects first can claim an unregistered name.
 
@@ -157,6 +242,28 @@ players enter the login screen. Changing session settings invalidates
 outstanding reconnect tickets. Omitted settings use these defaults.
 
 ```toml
+[two_factor]
+enabled = false  # Allow new enrollments. Existing factors remain enforced.
+issuer = "PumpkinEssAuth"
+require_all = false
+require_operators = false
+allow_recovery_codes = true
+recovery_code_count = 8
+setup_timeout_seconds = 300
+login_timeout_seconds = 60
+
+[two_factor.failed_attempts]
+limit = 3
+cooldown_seconds = 60
+
+[two_factor.sessions]
+reconnect_seconds = 120
+allow_operators = false
+allow_recovery_login = false
+
+[two_factor.administration]
+operator_reset_console_only = true
+
 [administration]
 show_ips = false
 allow_unregister = false  # Allow players to delete their login account. Minecraft player data stays intact.
@@ -280,6 +387,12 @@ restored = "Welcome back! Your session was restored."
 password_changed = "Password changed."
 no_permission = "You must be signed in and have permission to do that."
 timeout = "Authentication timed out. Please reconnect."
+factor_bar = "Two-factor authentication • {seconds}s"
+enroll_bar = "Set up 2FA • {seconds}s"
+factor_prompt = "Enter your authenticator code with /2fa <code>."
+enroll_prompt = "2FA required. Use /2fa enable <password> to set up your authenticator."
+factor_enabled = "2FA enabled."
+factor_disabled = "2FA disabled."
 login_bar = "Sign in • {seconds}s"
 register_bar = "Register • {seconds}s"
 welcome = "Welcome, "
@@ -352,6 +465,9 @@ lockouts and missing-database refusal on a disposable Java server.
 
 Run `python3 -B tests/administration.py` for countdown packets, locale selection,
 admin commands, deletion and restart. `tests/pea.py` checks permissions and aliases.
+
+Run `python3 -B tests/two_factor.py` to test enrollment, code verification,
+recovery, replay protection and administrative reset on a disposable server.
 
 ## Limits
 

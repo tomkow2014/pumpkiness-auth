@@ -30,7 +30,8 @@ def run(root):
         for literal in ("pea", "help", "reload", "register", "login", "logout",
                         "changepassword", "unregister", "stats", "unlock", "unlockip",
                         "info", "forceregister", "forcelogin", "forcelogout",
-                        "forcechangepassword", "forceunregister"):
+                        "forcechangepassword", "forceunregister", "2fa", "enable", "disable",
+                        "recover", "regenerate", "cancel", "status", "reset2fa", "require2fa", "unrequire2fa"):
             assert mc.string(literal) in bot.commands, literal
         bot.command("register test-only-123 test-only-123")
         expect(events, "Registered and signed in")
@@ -51,7 +52,8 @@ def run(root):
             suggest("forcelogin", "s", ["Sam"])
             suggest("forcelogout", "t", ["Tester"])
             suggest("unlockip", "192", ["192.0.2.42"])
-            for verb in ("info", "forcechangepassword", "forceunregister", "unlock"):
+            for verb in ("info", "forcechangepassword", "forceunregister", "unlock",
+                         "reset2fa", "require2fa", "unrequire2fa"):
                 suggest(verb, "s", ["Sam"])
             bot.command("pea info Tester")
             expect(events, "Registration IP shared with: Sam")

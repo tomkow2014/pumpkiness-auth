@@ -4,6 +4,7 @@ use std::{fs, io, path::Path};
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    pub two_factor: TwoFactor,
     pub administration: Administration,
     pub messages: std::collections::BTreeMap<String, String>,
     pub languages: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
@@ -108,6 +109,9 @@ fn commented(input: &str) -> String {
                 }
                 ("password", "block_common_passwords") => "Reject passwords on the built-in list",
                 ("names", "block_case_variants") => "Treat Steve and steve as the same name",
+                ("two_factor", "enabled") => {
+                    "Allow new enrollments. Existing factors remain enforced."
+                }
                 ("administration", "show_ips") => {
                     "Record last login IP and show addresses in /pea info"
                 }
@@ -320,6 +324,25 @@ impl Config {
                 "hashes_per_second must allow at least two hashes for password changes, or be 0",
             ));
         }
+        let f = &config.two_factor;
+        if !f.enabled && (f.require_all || f.require_operators) {
+            return Err(io::Error::other(
+                "Enable two_factor.enabled before requiring enrollment",
+            ));
+        }
+        if f.issuer.trim().is_empty()
+            || f.issuer.contains(':')
+            || f.issuer.len() > 64
+            || !(1..=32).contains(&f.recovery_code_count)
+            || f.login_timeout_seconds == 0
+            || f.setup_timeout_seconds == 0
+            || f.failed_attempts.limit == 0
+            || f.failed_attempts.cooldown_seconds == 0
+        {
+            return Err(io::Error::other(
+                "Invalid two_factor issuer, recovery count (1-32), timeout or attempt limit (must be positive)",
+            ));
+        }
         let p = &config.password;
         let required = [
             p.require_uppercase,
@@ -397,6 +420,80 @@ impl Password {
     }
 }
 
+#[derive(Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct TwoFactor {
+    pub enabled: bool,
+    pub issuer: String,
+    pub require_all: bool,
+    pub require_operators: bool,
+    pub allow_recovery_codes: bool,
+    pub recovery_code_count: usize,
+    pub setup_timeout_seconds: u32,
+    pub login_timeout_seconds: u32,
+    pub failed_attempts: FactorAttempts,
+    pub sessions: FactorSessions,
+    pub administration: FactorAdmin,
+}
+impl Default for TwoFactor {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            issuer: "PumpkinEssAuth".into(),
+            require_all: false,
+            require_operators: false,
+            allow_recovery_codes: true,
+            recovery_code_count: 8,
+            setup_timeout_seconds: 300,
+            login_timeout_seconds: 60,
+            failed_attempts: Default::default(),
+            sessions: Default::default(),
+            administration: Default::default(),
+        }
+    }
+}
+#[derive(Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct FactorAttempts {
+    pub limit: u32,
+    pub cooldown_seconds: u32,
+}
+impl Default for FactorAttempts {
+    fn default() -> Self {
+        Self {
+            limit: 3,
+            cooldown_seconds: 60,
+        }
+    }
+}
+#[derive(Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct FactorSessions {
+    pub reconnect_seconds: u32,
+    pub allow_operators: bool,
+    pub allow_recovery_login: bool,
+}
+impl Default for FactorSessions {
+    fn default() -> Self {
+        Self {
+            reconnect_seconds: 120,
+            allow_operators: false,
+            allow_recovery_login: false,
+        }
+    }
+}
+#[derive(Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct FactorAdmin {
+    pub operator_reset_console_only: bool,
+}
+impl Default for FactorAdmin {
+    fn default() -> Self {
+        Self {
+            operator_reset_console_only: true,
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -449,7 +546,9 @@ mod tests {
         assert_eq!(migrated.sessions.reconnect_seconds, 90);
         fs::remove_file(legacy).unwrap();
         let input = fs::read_to_string(&path).unwrap();
-        for field in ["allow_operators = false", "[failed_logins]", "[protection]"] {
+        assert!(!migrated.two_factor.enabled);
+        assert_eq!(input.matches("allow_operators = false").count(), 2);
+        for field in ["[failed_logins]", "[protection]"] {
             assert_eq!(input.matches(field).count(), 1);
         }
         assert!(input.contains("game_mode = \"adventure\"  # adventure, survival or off"));

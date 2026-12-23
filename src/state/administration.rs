@@ -9,7 +9,7 @@ pub(super) struct Activity {
 }
 
 pub(super) struct Confirmation {
-    key: String,
+    pub(super) key: String,
     salt: [u8; 16],
     forced: bool,
     pub until: Instant,
@@ -33,7 +33,13 @@ impl State {
 
     pub fn stats(&self, now: Instant) -> String {
         let (names, ips) = self.locks.counts(now);
-        let login = self.waiting.values().filter(|(login, _)| *login).count();
+        let pending = self.factors.pending.len();
+        let login = self
+            .waiting
+            .values()
+            .filter(|(login, _)| *login)
+            .count()
+            .saturating_sub(pending);
         let tickets = self
             .reconnects
             .values()
@@ -41,14 +47,21 @@ impl State {
             .count();
         let a = &self.activity;
         format!(
-            "Registered accounts: {}\nAuthenticated players: {}\nAwaiting login: {login}\nAwaiting registration: {}\nReconnect sessions: {tickets}\nLocked accounts: {names}\nLocked addresses: {ips}\nSince startup\nPassword logins: {}\nFailed logins: {}\nNew registrations: {}\nRestored sessions: {}",
+            "Registered accounts: {}\nAuthenticated players: {}\nAwaiting login: {login}\nAwaiting registration: {}\nReconnect sessions: {tickets}\nLocked accounts: {names}\nLocked addresses: {ips}\nSince startup\nPassword logins: {}\nFailed logins: {}\nNew registrations: {}\nRestored sessions: {}\nAccounts with 2FA: {}\nAwaiting 2FA: {pending}\nPending enrollments: {}\n2FA lockouts: {}\nRecovery codes used: {}",
             self.accounts.len(),
             self.sessions.len(),
-            self.waiting.len() - login,
+            self.waiting.len() - login - pending,
             a.logins,
             a.failed,
             a.registrations,
-            a.restored
+            a.restored,
+            self.accounts
+                .values()
+                .filter(|a| a.factor.is_some())
+                .count(),
+            self.factors.setups.len(),
+            self.factors.locks.counts(now).0,
+            self.factors.recovered
         )
     }
 
@@ -67,7 +80,13 @@ impl State {
             }
         };
         match verb {
-            "info" | "unlock" | "forceunregister" | "forcechangepassword" => {
+            "reset2fa"
+            | "require2fa"
+            | "unrequire2fa"
+            | "info"
+            | "unlock"
+            | "forceunregister"
+            | "forcechangepassword" => {
                 for name in self.accounts.keys() {
                     add(name);
                 }
@@ -115,6 +134,7 @@ impl State {
         let status = match online {
             None => "Offline",
             Some(id) if self.signed_in(id) => "Authenticated",
+            Some(id) if self.factors.pending.contains_key(&id) => "Awaiting 2FA",
             _ => "Awaiting login",
         };
         let (failed, seconds) = self.locks.status(key, now);
@@ -152,6 +172,7 @@ impl State {
             },
             format!("Reconnect session: {ticket}"),
         ];
+        lines.push(self.factor_info(key, online, now));
         for (label, ip) in [
             ("Registration IP", a.registration_ip),
             ("Last login IP", a.last_ip),
@@ -196,6 +217,10 @@ impl State {
             .lookup(target)
             .ok_or("No account for that name.")?
             .to_owned();
+        self.factors
+            .locks
+            .clear_account(&key)
+            .map_err(|_| UNAVAILABLE)?;
         self.locks.clear_account(&key).map_err(|_| UNAVAILABLE)?;
         self.retries.remove(&key);
         Ok(format!("{key}: Account unlocked."))
@@ -244,9 +269,12 @@ impl State {
             if input.is_empty() {
                 return Err("Use /unregister <password>.".into());
             }
+            let mut words = input.split_whitespace();
+            let password = words.next().ok_or("Specify your password.")?;
+            self.sensitive(actor.unwrap(), name, &words.collect::<Vec<_>>(), now)?;
             self.throttle(&key, now, self.config.cooldowns.login_seconds)?;
             self.reserve(1)?;
-            self.accounts[&key].verify(input)?;
+            self.accounts[&key].verify(password)?;
             self.retries.remove(&key);
         }
         self.confirmations.insert(
@@ -296,6 +324,10 @@ impl State {
         self.reconnects.remove(key);
         self.retries.remove(key);
         self.confirmations.retain(|_, c| c.key != key);
+        self.factors.resets.retain(|_, (n, _)| n != key);
+        if let Err(e) = self.factors.locks.clear_account(key) {
+            crate::log_error(&format!("Cannot clear 2FA lockout: {e}"));
+        }
         if let Err(e) = self.locks.clear_account(key) {
             crate::log_error(&format!("Cannot clear deleted account penalty: {e}"));
         }

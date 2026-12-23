@@ -1,0 +1,108 @@
+"""Verify authenticator interoperability and the login gate with a disposable account."""
+import base64
+import hashlib
+import hmac
+import json
+import re
+import shutil
+import tempfile
+import time
+from pathlib import Path
+
+import disconnect
+from disconnect import PROJECT, connect, expect, start, mc
+
+
+class Client(disconnect.Client):
+    def play(self, kind, data, events):
+        if kind == 125:
+            text = mc.component(data)
+            if "Copy setup key" in text:
+                assert b"copy_to_clipboard" in data
+                self.secret = re.search(rb"secret=([A-Z2-7]{32})", data)[1]
+                self.codes = []
+            if re.fullmatch(r"[A-Z2-7]{6}(-[A-Z2-7]{6}){3}", text):
+                self.codes.append(text)
+                return
+            if "Copy all codes" in text:
+                assert len(self.codes) == 8
+                assert all(c.encode() in data for c in self.codes)
+        super().play(kind, data, events)
+
+
+def code(key, step):
+    digest = hmac.new(base64.b32decode(key), step.to_bytes(8, "big"), hashlib.sha1).digest()
+    index = digest[-1] & 15
+    number = int.from_bytes(digest[index:index+4], "big") & 0x7fffffff
+    return f"{number % 1000000:06}"
+
+
+def run(root):
+    directory = root / "plugins/data/pumpkinessauth"
+    directory.mkdir(parents=True)
+    shutil.copy(PROJECT / "target/wasm32-wasip3/release/pumpkin_ess_auth.wasm", root / "plugins")
+    config = directory / "config.toml"
+    accounts = directory / "accounts-v1.json"
+    with start(root) as (port, console, logs), connect(port) as (bot, events):
+        expect(events, "Register with")
+        bot.command("register test-only-123 test-only-123")
+        expect(events, "Registered and signed in")
+        bot.command("2fa enable test-only-123")
+        expect(events, "enrollment is disabled")
+        assert not (directory / "master.key").exists()
+        config.write_text("[two_factor]\nenabled = true\n")
+        console("pea reload")
+        expect(logs, "configuration reloaded")
+        console("pea require2fa Tester")
+        expect(events, "Sign in again")
+        bot.command("login test-only-123")
+        expect(events, "2FA required")
+        bot.command("pea 2fa enable test-only-123")
+        expect(events, "/pea 2fa confirm")
+        key = bot.secret
+        step = int(time.time()) // 30
+        bot.command("2fa confirm " + code(key, step))
+        expect(events, "Copy all codes")
+        recovery = bot.codes[0]
+        assert key not in accounts.read_bytes() and recovery not in accounts.read_text()
+        bot.command("logout")
+        expect(events, "Signed out")
+        bot.command("login test-only-123")
+        expect(events, "authenticator code")
+        bot.command("2fa " + code(key, step))
+        expect(events, "already used")
+        bot.command("2fa " + code(key, step+1))
+        expect(events, "Signed in.")
+        bot.command("changepassword test-only-123 test-only-456")
+        expect(events, "six-digit")
+        assert len(json.loads(accounts.read_text())["Tester"]["factor"]["recovery"]) == 8
+    config.write_text("[two_factor]\nenabled = false\n")
+    with start(root) as (port, console, logs):
+        with connect(port) as (bot, events):
+            expect(events, "Sign in with")
+            console("pea forcelogin Tester")
+            expect(events, "authenticator code")
+            bot.command("2fa " + code(key, step+1))
+            expect(events, "already used")
+            bot.command("pea 2fa recover " + recovery)
+            expect(events, "Signed in.")
+            bot.command("2fa status")
+            expect(events, "7/8")
+    with start(root) as (port, console, logs), connect(port) as (bot, events):
+        expect(events, "Sign in with")
+        bot.command("login test-only-123")
+        expect(events, "authenticator code")
+        bot.command("2fa recover " + recovery)
+        expect(events, "already used")
+        console("pea reset2fa Tester")
+        expect(logs, "confirm")
+        console("pea reset2fa Tester confirm")
+        expect(events, "Sign in again")
+        assert "factor" not in json.loads(accounts.read_text())["Tester"]
+
+
+if __name__ == "__main__":
+    disconnect.Client = Client
+    with tempfile.TemporaryDirectory() as tmp:
+        run(Path(tmp))
+    print("Enrollment, authenticator, replay, recovery, forced login and reset passed")

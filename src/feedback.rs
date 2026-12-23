@@ -40,6 +40,8 @@ pub fn message(text: &str, error: bool) -> TextComponent {
             "Signed in",
             "Password changed",
             "Account deleted",
+            "2FA enabled",
+            "Recovery codes regenerated",
             "Account unlocked",
             "Address unlocked",
             "Account registered",
@@ -56,11 +58,11 @@ pub fn message(text: &str, error: bool) -> TextComponent {
     while let Some((prefix, usage)) = rest.split_once('/') {
         out = out.add_child(plain(prefix));
         rest = &rest[prefix.len()..];
-        let mut end = 1 + usage.bytes().take_while(u8::is_ascii_alphabetic).count();
+        let mut end = 1 + usage.bytes().take_while(u8::is_ascii_alphanumeric).count();
         if let Some(subcommand) = rest.strip_prefix("/pea ") {
             end += 1 + subcommand
                 .bytes()
-                .take_while(u8::is_ascii_alphabetic)
+                .take_while(u8::is_ascii_alphanumeric)
                 .count();
         }
         while rest[end..].starts_with(" <")
@@ -105,6 +107,10 @@ impl crate::Gate {
     pub fn tell(&self, player: &Player, text: &str, error: bool) {
         for line in text.lines() {
             let key = match line {
+                crate::state::two_factor::VERIFY => "factor_prompt",
+                crate::state::two_factor::ENROLL => "enroll_prompt",
+                "2FA enabled." => "factor_enabled",
+                "2FA disabled." => "factor_disabled",
                 crate::state::LOGIN => "login_prompt",
                 crate::state::REGISTER => "register_prompt",
                 "Registered and signed in." => "registered",
@@ -191,7 +197,14 @@ impl crate::Gate {
         let urgent = seconds <= WARNING;
         let color = if urgent { RED_BAR } else { WHITE_BAR };
         if previous != Some(seconds) || (10.0..15.0).contains(&left) {
-            let (key, default) = if login {
+            let (key, default) = if let Some(prompt) = self.0.lock().unwrap().factor_prompt(entity)
+            {
+                if prompt == crate::state::two_factor::ENROLL {
+                    ("enroll_bar", "Set up 2FA • {seconds}s")
+                } else {
+                    ("factor_bar", "Two-factor authentication • {seconds}s")
+                }
+            } else if login {
                 ("login_bar", "Sign in • {seconds}s")
             } else {
                 ("register_bar", "Register • {seconds}s")
@@ -214,6 +227,71 @@ impl crate::Gate {
                 player.send_bossbar_raw(id, 4, None, health, color, 0, 0);
             }
             player.send_bossbar_raw(id, 2, None, health, color, 0, 0);
+        }
+    }
+}
+
+impl crate::Gate {
+    pub fn factor_reply(
+        &self,
+        player: &Player,
+        prefix: &str,
+        reply: crate::state::two_factor::Reply,
+    ) {
+        use crate::state::two_factor::Reply;
+        let copy = |label: &str, value: &str| accent(label, TEAL).click_copy_to_clipboard(value);
+        match reply {
+            Reply::Message(msg) => self.tell(player, &msg.replace("/2fa", prefix), false),
+            Reply::Setup(key, uri) => {
+                self.tell(
+                    player,
+                    "Add this account to your authenticator. Keep the setup key private.",
+                    false,
+                );
+                player.send_system_message(
+                    copy("[Copy setup key]", &key)
+                        .add_child(gray("  "))
+                        .add_child(copy("[Copy setup link]", &uri)),
+                    false,
+                );
+                let (issuer, seconds) = {
+                    let state = self.0.lock().unwrap();
+                    (
+                        state.config.two_factor.issuer.clone(),
+                        state.config.two_factor.setup_timeout_seconds,
+                    )
+                };
+                self.tell(
+                    player,
+                    &format!(
+                        "{issuer} • {}\nVerify with {prefix} confirm <code> within {seconds}s.",
+                        player.get_name()
+                    ),
+                    false,
+                );
+            }
+            Reply::Codes(codes, replaced) => {
+                self.tell(
+                    player,
+                    if replaced {
+                        "Recovery codes regenerated. Previous codes are invalid."
+                    } else {
+                        "2FA enabled."
+                    },
+                    false,
+                );
+                if !codes.is_empty() {
+                    self.tell(
+                        player,
+                        "Keep these single-use recovery codes safe. They will not be shown again.",
+                        false,
+                    );
+                    for code in &codes {
+                        player.send_system_message(copy(code, code), false);
+                    }
+                    player.send_system_message(copy("[Copy all codes]", &codes.join("\n")), false);
+                }
+            }
         }
     }
 }
