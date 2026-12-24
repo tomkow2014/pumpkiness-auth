@@ -1,6 +1,7 @@
 mod administration;
 mod antibot;
 pub mod api;
+pub mod captcha;
 pub(crate) mod storage;
 pub mod two_factor;
 use administration::{Activity, Confirmation};
@@ -67,6 +68,7 @@ struct Reconnect {
 
 pub struct State {
     shield: antibot::Shield,
+    pub captchas: HashMap<u32, captcha::Challenge>,
     feed: api::Feed,
     pub visuals: crate::dialogs::Visuals,
     pub factors: Factors,
@@ -100,6 +102,7 @@ impl State {
             storage::Store::load(&directory, &config.backups).map_err(io::Error::other)?;
         Ok(Self {
             shield: Default::default(),
+            captchas: Default::default(),
             feed: Default::default(),
             visuals: Default::default(),
             factors: Factors::load(store.clone())?,
@@ -159,6 +162,14 @@ impl State {
         }
         self.shield.reconfigure(&self.config, &config);
         self.config = config;
+        if self.config.antibot.captcha.mode == crate::config::CaptchaMode::Off {
+            let now = Instant::now();
+            for (id, _) in std::mem::take(&mut self.captchas) {
+                if let Some(&(registered, _)) = self.waiting.get(&id) {
+                    self.resume_wait(id, registered, now);
+                }
+            }
+        }
         if !self.config.two_factor.enabled {
             // A pending challenge is not an authenticated session, even after a forced login.
             let now = Instant::now();
@@ -178,6 +189,7 @@ impl State {
     }
 
     pub fn leave(&mut self, entity: u32, name: &str, ip: Option<IpAddr>, now: Instant) {
+        self.captchas.remove(&entity);
         self.visuals.forms.remove(&entity);
         self.factors.clear(entity);
         self.confirmations.remove(&Some(entity));
@@ -271,6 +283,7 @@ impl State {
     }
 
     pub fn disconnect(&mut self, entity: u32) {
+        self.captchas.remove(&entity);
         self.visuals.forms.remove(&entity);
         self.factors.clear(entity);
         self.confirmations.remove(&Some(entity));
@@ -500,6 +513,7 @@ impl State {
             crate::log_error(&format!("Cannot clear authentication lockout: {e}"));
         }
         self.retries.remove(&key);
+        self.captchas.remove(&entity);
         if challenge {
             self.challenge(entity, name, verified.is_none(), false, Instant::now());
             return Ok(());
@@ -686,6 +700,9 @@ impl State {
         }
         if self.expired(entity, now) {
             return Err("Authentication timed out. Please reconnect.".into());
+        }
+        if self.captchas.contains_key(&entity) {
+            return Err(captcha::PROMPT.into());
         }
         if let Some(prompt) = self.factor_prompt(entity) {
             return Err(prompt.into());

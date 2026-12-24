@@ -239,7 +239,9 @@ impl EventHandler<PlayerJoinEvent> for Gate {
         } else if !self.restore(&server, &event.player, false).await {
             return;
         }
-        self.tell(&event.player, prompt, false);
+        if !self.show_captcha(&event.player).await {
+            self.tell(&event.player, prompt, false);
+        }
     }
 }
 
@@ -303,6 +305,80 @@ impl EventHandler<PlayerCommandPreprocessEvent> for Gate {
 }
 
 impl Gate {
+    async fn show_captcha(&self, player: &Player) -> bool {
+        let id = player.as_entity().get_id();
+        let picture = self
+            .0
+            .lock()
+            .unwrap()
+            .captchas
+            .get(&id)
+            .map(|c| c.picture());
+        let Some(picture) = picture else {
+            return false;
+        };
+        player.send_system_message(TextComponent::text(&picture), false);
+        self.tell(player, state::captcha::PROMPT, false);
+        if dialogs::supported(player) && player.has_permission(commands::permission("pea")).await {
+            self.open_form(player);
+        }
+        true
+    }
+
+    async fn captcha_command(&self, player: &Player, command: &str, prefixed: bool, dialog: bool) {
+        use state::captcha::Answer;
+        let id = player.as_entity().get_id();
+        let usage = if prefixed {
+            "Usage: /pea captcha <code>"
+        } else {
+            "Usage: /captcha <code>"
+        };
+        let mut args = command.split_whitespace().skip(1);
+        let Some(code) = args.next() else {
+            if !self.show_captcha(player).await {
+                self.tell(player, "No CAPTCHA is pending.", true);
+            }
+            return;
+        };
+        if args.next().is_some() {
+            self.tell(player, usage, true);
+            return;
+        }
+        let result = self
+            .0
+            .lock()
+            .unwrap()
+            .answer_captcha(id, code, Instant::now());
+        match result {
+            Answer::Message(text) => self.tell(player, text, true),
+            Answer::Invalid => {
+                if dialog {
+                    self.tell(player, "Enter four digits. Reopen with /captcha.", true);
+                } else {
+                    self.tell(player, usage, true);
+                }
+            }
+            Answer::Disconnect(text) => kick(player, text).await,
+            Answer::Retry(left) => {
+                self.tell(
+                    player,
+                    &format!("Incorrect code. Attempts left: {left}."),
+                    true,
+                );
+                self.show_captcha(player).await;
+            }
+            Answer::Passed => {
+                self.render_bar(player, Instant::now(), true);
+                self.tell(player, "Verification passed.", false);
+                let prompt = self.0.lock().unwrap().prompt(&player.get_name());
+                self.tell(player, prompt, false);
+                if dialog {
+                    self.open_form(player);
+                }
+            }
+        }
+    }
+
     async fn process(
         &self,
         server: &Server,
@@ -336,6 +412,21 @@ impl Gate {
                 .await;
                 return;
             }
+        }
+        if verb == "captcha" {
+            self.captcha_command(player, command, prefixed, dialog)
+                .await;
+            return;
+        }
+        if matches!(verb.as_str(), "login" | "l" | "register" | "2fa")
+            && self.0.lock().unwrap().captchas.contains_key(&id)
+        {
+            if command.split_whitespace().nth(1).is_none() {
+                self.show_captcha(player).await;
+            } else {
+                self.tell(player, state::captcha::PROMPT, true);
+            }
+            return;
         }
         self.refresh_access(server, player).await;
         let bare = command.split_whitespace().nth(1).is_none();
@@ -577,11 +668,15 @@ impl Gate {
             if !self.0.lock().unwrap().expired(id, now) {
                 continue;
             }
-            let timeout = self.translate(
-                &player,
-                "timeout",
-                "Authentication timed out. Please reconnect.",
-            );
+            let timeout = if self.0.lock().unwrap().captchas.contains_key(&id) {
+                self.translate(&player, "captcha_timeout", state::captcha::TIMEOUT)
+            } else {
+                self.translate(
+                    &player,
+                    "timeout",
+                    "Authentication timed out. Please reconnect.",
+                )
+            };
             kick(&player, &timeout).await;
         }
     }

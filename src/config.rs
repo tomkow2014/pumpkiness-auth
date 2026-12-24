@@ -103,6 +103,33 @@ pub struct Antibot {
     pub duration_seconds: u64,
     pub restrict_registration: bool,
     pub notify_staff: bool,
+    pub captcha: Captcha,
+}
+
+#[derive(Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CaptchaMode {
+    Off,
+    Attack,
+    Always,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Captcha {
+    pub mode: CaptchaMode,
+    pub timeout_seconds: u32,
+    pub attempts: u8,
+}
+
+impl Default for Captcha {
+    fn default() -> Self {
+        Self {
+            mode: CaptchaMode::Off,
+            timeout_seconds: 45,
+            attempts: 3,
+        }
+    }
 }
 
 impl Default for Antibot {
@@ -114,6 +141,7 @@ impl Default for Antibot {
             duration_seconds: 120,
             restrict_registration: true,
             notify_staff: true,
+            captcha: Captcha::default(),
         }
     }
 }
@@ -167,6 +195,12 @@ fn commented(input: &str) -> String {
                 ("antibot", "duration_seconds") => "Seconds attack mode lasts after the last spike",
                 ("antibot", "restrict_registration") => {
                     "Only registered accounts may join during attack mode"
+                }
+                ("antibot.captcha", "mode") => {
+                    r#""off", "attack" during attack mode, or "always" before registration and login. Restored sessions skip CAPTCHA."#
+                }
+                ("antibot.captcha", "attempts") => {
+                    "Wrong answers before disconnect. Retrying does not reset the timer."
                 }
                 ("antibot", "notify_staff") => "Notify staff when attack mode starts or ends",
                 ("protection", "game_mode") => "adventure, survival or off",
@@ -473,6 +507,13 @@ impl Config {
         }
         let c = &config.connection_limits;
         let a = &config.antibot;
+        if !(1..=600).contains(&a.captcha.timeout_seconds)
+            || !(1..=10).contains(&a.captcha.attempts)
+        {
+            return Err(io::Error::other(
+                "antibot.captcha requires timeout_seconds 1–600 and attempts 1–10",
+            ));
+        }
         if !(1..=256).contains(&c.connections_per_ip)
             || !(1..=65536).contains(&a.activation_threshold)
             || [

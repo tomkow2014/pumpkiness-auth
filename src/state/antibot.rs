@@ -203,7 +203,9 @@ impl State {
         } else if self.waiting_full(self.addresses.get(&id).copied(), Some(id)) {
             FULL
         } else {
-            return None;
+            return self
+                .issue_captcha(id, self.shield.attack.is_some(), now)
+                .err();
         };
         self.shield.rejected += 1;
         Some(reason)
@@ -280,11 +282,12 @@ impl State {
                     .filter(|v| v.blocked_until.is_some())
                     .count();
                 Ok(format!(
-                    "Automatic protection: {auto}\nAttack mode: {mode}\nConnections: {}/{} in {}s\nBlocked IPs: {blocked}\nRejected connections: {}\nRegistration: {registration}",
+                    "Automatic protection: {auto}\nAttack mode: {mode}\nConnections: {}/{} in {}s\nBlocked IPs: {blocked}\nRejected connections: {}\nRegistration: {registration}\nCAPTCHAs pending: {}",
                     self.shield.recent.len(),
                     a.activation_threshold,
                     a.window_seconds,
-                    self.shield.rejected
+                    self.shield.rejected,
+                    self.captchas.len()
                 ))
             }
             [op @ ("enable" | "disable")] => {

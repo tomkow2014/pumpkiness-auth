@@ -39,6 +39,7 @@ pub fn message(text: &str, error: bool) -> TextComponent {
     let mut rest = text;
     if !error {
         let status = [
+            "Verification passed.",
             "Registered and signed in.",
             "Signed in.",
             "Signed out.",
@@ -236,6 +237,8 @@ impl crate::Gate {
         if changed_stage || previous != Some(seconds) || (10.0..15.0).contains(&left) {
             let (key, default) = if scanning {
                 ("scan_bar", "Scan QR code • {seconds}s")
+            } else if self.0.lock().unwrap().captchas.contains_key(&entity) {
+                ("captcha_bar", "Verification • {seconds}s")
             } else if let Some(prompt) = self.0.lock().unwrap().factor_prompt(entity) {
                 if prompt == crate::state::two_factor::ENROLL {
                     ("enroll_bar", "Set up 2FA • {seconds}s")

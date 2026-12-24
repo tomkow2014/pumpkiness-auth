@@ -15,6 +15,7 @@ default. Enable its integration separately in PumpkinEss under
 | Command | What happens |
 | --- | --- |
 | `/pea` or `/pea help` | List commands, including permitted admin commands once signed in. |
+| `/captcha [code]` | Show the current challenge again or submit its four digits. |
 | `/register <password> <confirm>` | Repeat the same new password twice to claim your name and sign in. |
 | `/login <password>` or `/l <password>` | Sign in when prompted or after logging out. |
 | `/logout` | Stay connected and return to the login prompt with a fresh deadline. |
@@ -259,7 +260,7 @@ The console and signed-in staff with `pumpkinessauth:command.antibot`
 
 | Command | Effect |
 | --- | --- |
-| `/pea antibot` | Show automatic protection, attack mode, trigger, remaining time, recent connections, blocked IPs, rejections since startup and registration policy. |
+| `/pea antibot` | Show automatic protection, attack mode, trigger, remaining time, recent connections, blocked IPs, rejections since startup, registration policy and pending CAPTCHAs. |
 | `/pea antibot enable` | Save automatic protection as enabled and start watching for spikes. |
 | `/pea antibot disable` | Save automatic protection as disabled. An active timer keeps running and the response shows how to stop it. |
 | `/pea antibot attack start [seconds]` | Start attack mode manually, even with automatic protection disabled. Defaults to `duration_seconds`. |
@@ -280,7 +281,7 @@ a manual timer too. Staff notifications cover starts and ends.
 With `restrict_registration`, new names cannot join during attack mode and
 players already waiting cannot register. Existing accounts can still sign in.
 Staff can use `/pea forceregister`. With the restriction off, attack mode
-only reports activity. Restarting clears timers, counters and temporary
+can still require CAPTCHA if configured. Restarting clears timers, counters and temporary
 blocks. Reloading keeps the current timer and clears per-IP history only
 if the connection limits change.
 
@@ -288,6 +289,32 @@ Times in these two sections and manual timers accept 1–86400 seconds.
 The limiter tracks up to 4096 IPs with 1–256 attempts each. When full it
 rejects new addresses until entries expire. The global window tracks up
 to 65536 attempts, also the maximum activation threshold.
+
+### CAPTCHA
+
+Choose `mode` under `[antibot.captcha]`. The default is `"off"`. Use
+`"attack"` for connections arriving during automatic or manual attack mode,
+or `"always"` for every connection that needs registration or password login.
+Restored sessions skip the challenge. Players already connected when a spike
+begins keep their current authentication step.
+
+With `restrict_registration = true`, attack mode rejects new names before
+they reach CAPTCHA. To let new players register after verification during
+a spike, set `restrict_registration = false` and `mode = "attack"`.
+
+Java 26.4 opens the verification dialog automatically. The same four digits
+appear as a block pattern in chat. Use `/captcha 0123` or `/pea captcha 0123`
+to answer, including any leading zeros. Use `/captcha` to show it again.
+An incorrect four-digit answer replaces the challenge without extending
+the timer. Each connection gets 1–10 attempts and 1–600 seconds. After a
+correct answer, the normal password or registration timer starts. A dialog
+submission also opens the next form. All regular password and 2FA checks
+still apply.
+
+Ending attack mode leaves issued challenges in place. Reloading with
+`mode = "off"` releases pending challenges to the normal login step.
+The block pattern is a lightweight check against simple automated clients.
+Keep connection and password rate limits in place.
 
 ### Account privacy and deletion
 
@@ -327,7 +354,7 @@ cargo test --locked --release
 2. For a standalone offline Java server, set `online_mode = false` in the
    existing `[networking.java]` section of `pumpkin.toml`. Keep access private
    during setup. Approve `fs.write.data` when loading the plugin.
-3. Verify `Loaded pumpkinessauth (0.15.0)` and test the login gate before
+3. Verify `Loaded pumpkinessauth (0.15.1)` and test the login gate before
    allowing players in. Have trusted players claim existing names first,
    especially staff. Anyone who connects first can claim an unregistered name.
 
@@ -430,6 +457,11 @@ window_seconds = 10
 duration_seconds = 120  # Seconds attack mode lasts after the last spike
 restrict_registration = true  # Only registered accounts may join during attack mode
 notify_staff = true  # Notify staff when attack mode starts or ends
+
+[antibot.captcha]
+mode = "off"  # "off", "attack" during attack mode, or "always" before registration and login. Restored sessions skip CAPTCHA.
+timeout_seconds = 45
+attempts = 3  # Wrong answers before disconnect. Retrying does not reset the timer.
 
 [sessions]
 allow_operators = false
@@ -657,6 +689,9 @@ Run `python3 -B tests/permissions.py` with a sibling PumpkinEssPerms release bui
 
 Run `python3 -B tests/security.py` to exercise password rules, persisted
 lockouts and missing-database refusal on a disposable Java server.
+
+Run `python3 -B tests/captcha.py` for challenge admission, Java dialog and
+chat prompts, restored sessions, timeout and configuration reloads.
 
 Run `python3 -B tests/antibot.py` on Linux for shared IPs, separate loopback
 addresses, session restoration, temporary blocks, attack controls and reloads.

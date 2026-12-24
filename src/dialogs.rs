@@ -93,7 +93,23 @@ impl Gate {
         let mut state = self.0.lock().unwrap();
         let cfg = &state.config.two_factor;
         let pending = state.factor_prompt(id);
-        let (title, body, fields, actions) = if change {
+        let picture;
+        let (title, body, fields, actions) = if let Some(challenge) = state.captchas.get(&id) {
+            picture = challenge.picture();
+            (
+                "Verification",
+                picture.as_str(),
+                vec![input(
+                    "value",
+                    &format!(
+                        "Enter the four digits • Attempts left: {}",
+                        challenge.remaining
+                    ),
+                    4,
+                )],
+                vec![submit("Verify", "captcha")],
+            )
+        } else if change {
             if !state.signed_in(id) {
                 return;
             }
@@ -366,6 +382,7 @@ impl EventHandler<DialogClickActionEvent> for Gate {
         }
         let command = match (verb, repeat) {
             ("register", Some(other)) => format!("register {value} {other}"),
+            ("captcha", None) => format!("captcha {value}"),
             ("login", None) => format!("login {value}"),
             ("verify", None) => format!("2fa {value}"),
             ("confirm" | "enable" | "recover", None) => format!("2fa {verb} {value}"),

@@ -25,6 +25,11 @@ const COMMANDS: &[(&str, &str, &str)] = &[
         "Remove an individual enrollment requirement",
         "player",
     ),
+    (
+        "captcha",
+        "Show or answer the verification challenge",
+        "code",
+    ),
     ("login", "Sign in to your account", "password"),
     ("register", "Register a local account", "password confirm"),
     ("unregister", "Delete your own account", "password"),
@@ -93,7 +98,11 @@ fn help_lines() -> impl Iterator<Item = (&'static str, String)> {
                 format!("/{verb}")
             };
             for arg in args.split_whitespace() {
-                usage.push_str(&format!(" <{arg}>"));
+                if verb == "captcha" {
+                    usage.push_str(" [code]");
+                } else {
+                    usage.push_str(&format!(" <{arg}>"));
+                }
             }
             if matches!(verb, "changepassword" | "unregister") {
                 usage.push_str(" [2fa-code]");
@@ -685,7 +694,10 @@ pub async fn register(context: &Context, gate: &Gate) -> Result<(), String> {
             }
         };
         for alias in &names {
-            let node = CommandNode::literal(alias);
+            let mut node = CommandNode::literal(alias);
+            if name == "captcha" {
+                node = node.execute(handler(name, ""));
+            }
             root = root.then(if argument.is_empty() {
                 node.execute(handler(name, argument))
             } else {
@@ -695,7 +707,10 @@ pub async fn register(context: &Context, gate: &Gate) -> Result<(), String> {
         if privileged(name) {
             continue;
         }
-        let command = Command::new(&names, description);
+        let mut command = Command::new(&names, description);
+        if name == "captcha" {
+            command = command.execute(handler(name, ""));
+        }
         let command = if argument.is_empty() {
             command.execute(handler(name, argument))
         } else {
