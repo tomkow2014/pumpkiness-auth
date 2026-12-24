@@ -252,6 +252,43 @@ offline players with reconnect tickets. Account commands include offline names.
 `/pea unlockip` suggests addresses with active penalties or failed attempts
 only when `administration.show_ips` is enabled. Passwords have no suggestions.
 
+### Connection protection and attack mode
+
+The console and signed-in staff with `pumpkinessauth:command.antibot`
+(OP level 4 by default) can use these commands.
+
+| Command | Effect |
+| --- | --- |
+| `/pea antibot` | Show automatic protection, attack mode, trigger, remaining time, recent connections, blocked IPs, rejections since startup and registration policy. |
+| `/pea antibot enable` | Save automatic protection as enabled and start watching for spikes. |
+| `/pea antibot disable` | Save automatic protection as disabled. An active timer keeps running and the response shows how to stop it. |
+| `/pea antibot attack start [seconds]` | Start attack mode manually, even with automatic protection disabled. Defaults to `duration_seconds`. |
+| `/pea antibot attack stop` | End attack mode immediately. If automatic protection is enabled, a new spike can start it again. |
+| `/pea antibot unblock <ip>` | Clear a temporary connection block. Use `/pea unlockip` for failed passwords. Address suggestions require `administration.show_ips`. |
+
+Pumpkin reports login attempts before world entry. The independent per-IP
+limiter allows the configured number in a rolling window and blocks the next
+attempt. Blocked retries neither prolong the block nor count toward a spike.
+The limiter applies to registered players and reconnects too.
+
+Automatic protection counts attempts across addresses, including attempts
+rejected by the waiting limit or registration policy. Each fresh group of
+`activation_threshold` attempts inside the window starts attack mode or
+extends it to at least `duration_seconds` from that spike. This can extend
+a manual timer too. Staff notifications cover starts and ends.
+
+With `restrict_registration`, new names cannot join during attack mode and
+players already waiting cannot register. Existing accounts can still sign in.
+Staff can use `/pea forceregister`. With the restriction off, attack mode
+only reports activity. Restarting clears timers, counters and temporary
+blocks. Reloading keeps the current timer and clears per-IP history only
+if the connection limits change.
+
+Times in these two sections and manual timers accept 1–86400 seconds.
+The limiter tracks up to 4096 IPs with 1–256 attempts each. When full it
+rejects new addresses until entries expire. The global window tracks up
+to 65536 attempts, also the maximum activation threshold.
+
 ### Account privacy and deletion
 
 `/pea info` completes matching registered names, including offline accounts,
@@ -290,7 +327,7 @@ cargo test --locked --release
 2. For a standalone offline Java server, set `online_mode = false` in the
    existing `[networking.java]` section of `pumpkin.toml`. Keep access private
    during setup. Approve `fs.write.data` when loading the plugin.
-3. Verify `Loaded pumpkinessauth (0.14.0)` and test the login gate before
+3. Verify `Loaded pumpkinessauth (0.15.0)` and test the login gate before
    allowing players in. Have trusted players claim existing names first,
    especially staff. Anyone who connects first can claim an unregistered name.
 
@@ -377,7 +414,22 @@ sound = true
 
 [ip_limits]
 registrations = 0
-logged_in = 0
+logged_in = 0  # Players signed in at once per IP (0 = unlimited)
+unauthenticated = 0  # Players waiting to register or sign in per IP (0 = unlimited)
+
+[connection_limits]
+enabled = false  # Limit connection attempts per IP independently of attack mode
+connections_per_ip = 5  # Allowed attempts within the window before a temporary block
+window_seconds = 10
+block_seconds = 60
+
+[antibot]
+enabled = false  # Enable automatic protection. Disabling it lets active attack mode run until its timer expires.
+activation_threshold = 20  # Connections within the window that trigger attack mode
+window_seconds = 10
+duration_seconds = 120  # Seconds attack mode lasts after the last spike
+restrict_registration = true  # Only registered accounts may join during attack mode
+notify_staff = true  # Notify staff when attack mode starts or ends
 
 [sessions]
 allow_operators = false
@@ -450,7 +502,7 @@ allow_recovery_login = false  # Allow reconnects without signing in after using 
 operator_reset_console_only = true  # Only the server console can reset an operator’s 2FA
 ```
 
-- Both IP limits default to unlimited (`0`). Use the real client IP when
+- All three IP limits default to unlimited (`0`). Use the real client IP when
   forwarding connections. Families and other players behind the same public
   address share the limits.
 - `registrations` counts accounts created from each IP. When enabled, new
@@ -459,6 +511,9 @@ operator_reset_console_only = true  # Only the server console can reset an opera
   `/pea forceregister`, have no recorded address and do not count. Online forced registration counts.
 - `logged_in` counts simultaneous authenticated players, including restored
   sessions and forced logins. Logout and disconnect free a slot immediately.
+- `unauthenticated` limits incoming players waiting for registration, login
+  or 2FA. Restored sessions skip the queue. Players who log out remain
+  connected and count toward the limit for subsequent arrivals.
 - Name limits apply to new registrations, including administrator registrations.
   With `block_case_variants` enabled, registering `steve` reserves `Steve` too.
   Disable it to allow distinct spellings with distinct UUIDs. Existing accounts
@@ -603,6 +658,9 @@ Run `python3 -B tests/permissions.py` with a sibling PumpkinEssPerms release bui
 Run `python3 -B tests/security.py` to exercise password rules, persisted
 lockouts and missing-database refusal on a disposable Java server.
 
+Run `python3 -B tests/antibot.py` on Linux for shared IPs, separate loopback
+addresses, session restoration, temporary blocks, attack controls and reloads.
+
 Run `python3 -B tests/administration.py` for countdown packets, locale selection,
 admin commands, deletion and restart. `tests/pea.py` checks permissions and aliases.
 
@@ -615,7 +673,7 @@ verify preview cleanup, stale submissions, cancellation and recovery.
 
 ## Limits
 
-- The gate runs after connection. Other plugins can act on join before login.
+- Connection limits apply at pre-login, after the network handshake. Other plugins can act on join before login.
   Only actions that fire supported cancellable events are covered. Test your
   plugin combination on a private server before use.
 - Use a protected connection. Password commands can be visible to clients,

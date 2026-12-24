@@ -9,6 +9,8 @@ pub struct Config {
     pub messages: std::collections::BTreeMap<String, String>,
     pub languages: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
     pub ip_limits: IpLimits,
+    pub connection_limits: ConnectionLimits,
+    pub antibot: Antibot,
     pub protection: Protection,
     pub login_effects: LoginEffects,
     pub failed_logins: FailedLogins,
@@ -69,6 +71,51 @@ impl Default for LoginEffects {
 pub struct IpLimits {
     pub registrations: usize,
     pub logged_in: usize,
+    pub unauthenticated: usize,
+}
+
+#[derive(Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ConnectionLimits {
+    pub enabled: bool,
+    pub connections_per_ip: usize,
+    pub window_seconds: u64,
+    pub block_seconds: u64,
+}
+
+impl Default for ConnectionLimits {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            connections_per_ip: 5,
+            window_seconds: 10,
+            block_seconds: 60,
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Antibot {
+    pub enabled: bool,
+    pub activation_threshold: usize,
+    pub window_seconds: u64,
+    pub duration_seconds: u64,
+    pub restrict_registration: bool,
+    pub notify_staff: bool,
+}
+
+impl Default for Antibot {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            activation_threshold: 20,
+            window_seconds: 10,
+            duration_seconds: 120,
+            restrict_registration: true,
+            notify_staff: true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -101,7 +148,27 @@ fn commented(input: &str) -> String {
                 ("ip_limits", "registrations") => {
                     "Accounts per IP (0 = unlimited). Stores the IP when enabled."
                 }
-                ("ip_limits", "logged_in") => "Players online at once per IP (0 = unlimited)",
+                ("ip_limits", "logged_in") => "Players signed in at once per IP (0 = unlimited)",
+                ("ip_limits", "unauthenticated") => {
+                    "Players waiting to register or sign in per IP (0 = unlimited)"
+                }
+                ("connection_limits", "enabled") => {
+                    "Limit connection attempts per IP independently of attack mode"
+                }
+                ("connection_limits", "connections_per_ip") => {
+                    "Allowed attempts within the window before a temporary block"
+                }
+                ("antibot", "enabled") => {
+                    "Enable automatic protection. Disabling it lets active attack mode run until its timer expires."
+                }
+                ("antibot", "activation_threshold") => {
+                    "Connections within the window that trigger attack mode"
+                }
+                ("antibot", "duration_seconds") => "Seconds attack mode lasts after the last spike",
+                ("antibot", "restrict_registration") => {
+                    "Only registered accounts may join during attack mode"
+                }
+                ("antibot", "notify_staff") => "Notify staff when attack mode starts or ends",
                 ("protection", "game_mode") => "adventure, survival or off",
                 ("protection", "at_spawn") => {
                     "Wait at spawn until login, then return to the saved location"
@@ -402,6 +469,23 @@ impl Config {
         {
             return Err(io::Error::other(
                 "Invalid two_factor issuer, recovery count (1-32), timeout or attempt limit (must be positive)",
+            ));
+        }
+        let c = &config.connection_limits;
+        let a = &config.antibot;
+        if !(1..=256).contains(&c.connections_per_ip)
+            || !(1..=65536).contains(&a.activation_threshold)
+            || [
+                c.window_seconds,
+                c.block_seconds,
+                a.window_seconds,
+                a.duration_seconds,
+            ]
+            .iter()
+            .any(|n| !(1..=86400).contains(n))
+        {
+            return Err(io::Error::other(
+                "Expected connections_per_ip 1–256, activation_threshold 1–65536 and connection_limits/antibot times 1–86400 seconds",
             ));
         }
         let p = &config.password;

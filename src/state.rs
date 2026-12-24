@@ -1,4 +1,5 @@
 mod administration;
+mod antibot;
 pub mod api;
 pub(crate) mod storage;
 pub mod two_factor;
@@ -65,6 +66,7 @@ struct Reconnect {
 }
 
 pub struct State {
+    shield: antibot::Shield,
     feed: api::Feed,
     pub visuals: crate::dialogs::Visuals,
     pub factors: Factors,
@@ -97,6 +99,7 @@ impl State {
         let (store, accounts) =
             storage::Store::load(&directory, &config.backups).map_err(io::Error::other)?;
         Ok(Self {
+            shield: Default::default(),
             feed: Default::default(),
             visuals: Default::default(),
             factors: Factors::load(store.clone())?,
@@ -154,6 +157,7 @@ impl State {
         if config.api != self.config.api {
             self.reset_feed();
         }
+        self.shield.reconfigure(&self.config, &config);
         self.config = config;
         if !self.config.two_factor.enabled {
             // A pending challenge is not an authenticated session, even after a forced login.
@@ -310,6 +314,7 @@ impl State {
         if let Err(e) = self.locks.expire(now) {
             crate::log_error(&format!("Cannot prune authentication lockouts: {e}"));
         }
+        self.shield.prune(&self.config, now);
         self.factors.expire(now);
         self.confirmations.retain(|_, c| c.until > now);
         self.reconnects.retain(|_, ticket| ticket.expires > now);
@@ -688,6 +693,7 @@ impl State {
         let key = self.lookup(name).map(str::to_owned);
         match (verb.as_str(), args.as_slice(), key) {
             ("register", [password, confirm], None) => {
+                self.registration_allowed(now)?;
                 self.check_capacity(entity)?;
                 self.throttle(name, now, self.config.cooldowns.register_seconds)?;
                 if password != confirm {

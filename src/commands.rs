@@ -30,6 +30,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("unregister", "Delete your own account", "password"),
     ("info", "Inspect an account", "player"),
     ("backup", "Create or inspect authentication backups", ""),
+    ("antibot", "Manage automatic protection and attack mode", ""),
     ("stats", "Show authentication statistics", ""),
     ("unlock", "Clear account penalties", "player"),
     ("unlockip", "Clear address penalties", "address"),
@@ -103,6 +104,22 @@ fn help_lines() -> impl Iterator<Item = (&'static str, String)> {
             (verb, format!("{usage} — {description}"))
         })
         .chain([
+            (
+                "antibot",
+                "/pea antibot <enable|disable> — Toggle automatic protection".into(),
+            ),
+            (
+                "antibot",
+                "/pea antibot attack start [seconds] — Start attack mode".into(),
+            ),
+            (
+                "antibot",
+                "/pea antibot attack stop — End attack mode".into(),
+            ),
+            (
+                "antibot",
+                "/pea antibot unblock <ip> — Clear a connection block".into(),
+            ),
             ("2fa", "/pea 2fa — Manage your authenticator".into()),
             (
                 "dialog",
@@ -122,6 +139,7 @@ pub fn privileged(verb: &str) -> bool {
             | "reload"
             | "info"
             | "backup"
+            | "antibot"
             | "stats"
             | "unlock"
             | "unlockip"
@@ -187,6 +205,9 @@ pub async fn admin(
     input: &str,
 ) -> Result<String, String> {
     let now = Instant::now();
+    if verb == "antibot" {
+        return gate.0.lock().unwrap().antibot(input, now);
+    }
     if verb == "backup" {
         return gate.0.lock().unwrap().backup(actor.is_none(), input, now);
     }
@@ -424,23 +445,42 @@ impl CommandSuggestionHandler for Handler {
                 return result;
             }
         }
-        if self.verb == "backup" {
+        if matches!(self.verb, "backup" | "antibot") {
             // Pumpkin applies suggestions to the last word of a greedy argument.
-            let (choices, prefix) = match request.remaining.split_once(' ') {
-                Some((verb @ ("info" | "restore"), prefix))
-                    if verb == "info" || sender.is_console() =>
-                {
-                    (self.gate.0.lock().unwrap().backup_ids(), prefix)
+            let (choices, prefix) = if self.verb == "antibot" {
+                let (action, prefix) = request
+                    .remaining
+                    .rsplit_once(' ')
+                    .unwrap_or(("", &request.remaining));
+                let choices = match action {
+                    "" => vec![
+                        "attack".into(),
+                        "enable".into(),
+                        "disable".into(),
+                        "unblock".into(),
+                    ],
+                    "attack" => vec!["start".into(), "stop".into()],
+                    "unblock" => self.gate.0.lock().unwrap().blocked_ips(Instant::now()),
+                    _ => return result,
+                };
+                (choices, prefix)
+            } else {
+                match request.remaining.split_once(' ') {
+                    Some((verb @ ("info" | "restore"), prefix))
+                        if verb == "info" || sender.is_console() =>
+                    {
+                        (self.gate.0.lock().unwrap().backup_ids(), prefix)
+                    }
+                    Some(_) => return result,
+                    None => (
+                        ["list", "info", "restore"]
+                            .into_iter()
+                            .filter(|v| *v != "restore" || sender.is_console())
+                            .map(String::from)
+                            .collect(),
+                        request.remaining.as_str(),
+                    ),
                 }
-                Some(_) => return result,
-                None => (
-                    ["list", "info", "restore"]
-                        .into_iter()
-                        .filter(|v| *v != "restore" || sender.is_console())
-                        .map(String::from)
-                        .collect(),
-                    request.remaining.as_str(),
-                ),
             };
             result.start += (request.remaining.len() - prefix.len()) as u32;
             result.length = prefix.len() as u32;
@@ -578,7 +618,7 @@ pub async fn register(context: &Context, gate: &Gate) -> Result<(), String> {
         if matches!(name, "pea" | "reload" | "forceunregister2fa") {
             continue;
         }
-        if name == "backup" {
+        if matches!(name, "backup" | "antibot") {
             let tail = CommandNode::argument("action", &ArgumentType::String(StringType::Greedy))
                 .execute(handler(name, "action"));
             root = root.then(

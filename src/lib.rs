@@ -36,8 +36,8 @@ struct PumpkinEssAuth(std::sync::OnceLock<Gate>);
 struct Unavailable;
 const OFFLINE: &str = "Authentication unavailable. Please contact staff.";
 
-impl EventHandler<PlayerPreLoginEvent> for Unavailable {
-    async fn handle(&self, _: Server, handle: EventRef<'_, PlayerPreLoginEvent>) {
+impl EventHandler<AsyncPlayerPreLoginEvent> for Unavailable {
+    async fn handle(&self, _: Server, handle: EventRef<'_, AsyncPlayerPreLoginEvent>) {
         if let Ok(mut event) = handle.get() {
             event.cancelled = true;
             event.kick_message = TextComponent::text(OFFLINE);
@@ -115,7 +115,7 @@ impl Plugin for PumpkinEssAuth {
                 crate::log_error(&format!(
                     "PumpkinEssAuth is refusing connections. Cannot load data: {e}"
                 ));
-                context.register_event_handler::<PlayerPreLoginEvent, _>(
+                context.register_event_handler::<AsyncPlayerPreLoginEvent, _>(
                     Unavailable,
                     EventPriority::Highest,
                     true,
@@ -135,6 +135,7 @@ impl Plugin for PumpkinEssAuth {
             ($($event:ty),*) => {$(context.register_event_handler::<$event, _>(gate.clone(), EventPriority::Highest, true);)*}
         }
         listen!(
+            AsyncPlayerPreLoginEvent,
             DialogClickActionEvent,
             InventoryCreativeEvent,
             EntityPickupItemEvent,
@@ -171,7 +172,10 @@ register_plugin!(PumpkinEssAuth);
 
 // Pumpkin currently returns a socket address, including an ephemeral port.
 fn client_ip(player: &Player) -> Option<IpAddr> {
-    let address = player.get_ip();
+    parse_ip(&player.get_ip())
+}
+
+fn parse_ip(address: &str) -> Option<IpAddr> {
     let ip = address
         .parse::<SocketAddr>()
         .map(|a| a.ip())
@@ -179,6 +183,28 @@ fn client_ip(player: &Player) -> Option<IpAddr> {
         .ok()?
         .to_canonical();
     (!ip.is_unspecified() && !ip.is_multicast()).then_some(ip)
+}
+
+impl EventHandler<AsyncPlayerPreLoginEvent> for Gate {
+    async fn handle(&self, _: Server, handle: EventRef<'_, AsyncPlayerPreLoginEvent>) {
+        let Ok(mut event) = handle.get() else {
+            return;
+        };
+        if event.cancelled {
+            return;
+        }
+        let result = self.0.lock().unwrap().pre_login(
+            &event.player_name,
+            &event.player_uuid,
+            parse_ip(&event.ip_address),
+            Instant::now(),
+        );
+        if let Err(message) = result {
+            event.cancelled = true;
+            event.kick_message = TextComponent::text(message);
+            let _ = handle.set(event);
+        }
+    }
 }
 
 impl EventHandler<PlayerJoinEvent> for Gate {
@@ -190,14 +216,24 @@ impl EventHandler<PlayerJoinEvent> for Gate {
             .unwrap()
             .set_address(event.player.as_entity().get_id(), address);
         self.refresh_access(&server, &event.player).await;
-        let ip = address;
-        let prompt = self.0.lock().unwrap().connect(
-            event.player.as_entity().get_id(),
-            &event.player.get_name(),
-            &uuid::to_string(event.player.get_id()),
-            ip,
-            Instant::now(),
-        );
+        let id = event.player.as_entity().get_id();
+        let name = event.player.get_name();
+        let (prompt, rejection) = {
+            let mut state = self.0.lock().unwrap();
+            let now = Instant::now();
+            let prompt = state.connect(
+                id,
+                &name,
+                &uuid::to_string(event.player.get_id()),
+                address,
+                now,
+            );
+            (prompt, state.join_rejection(id, &name, now))
+        };
+        if let Some(message) = rejection {
+            kick(&event.player, message).await;
+            return;
+        }
         if self.locked(&event.player) {
             self.protect(&event.player).await;
         } else if !self.restore(&server, &event.player, false).await {
@@ -508,6 +544,26 @@ impl Gate {
 impl Gate {
     async fn check_timeouts(&self, server: Server) {
         let now = Instant::now();
+        let notices = self.0.lock().unwrap().notices();
+        if !notices.is_empty() {
+            #[cfg(target_arch = "wasm32")]
+            for message in &notices {
+                pumpkin_plugin_api::logging::log(
+                    pumpkin_plugin_api::logging::LogLevel::Info,
+                    message,
+                );
+            }
+            for player in server.get_all_players() {
+                if !self.locked(&player)
+                    && player.has_permission(commands::permission("antibot")).await
+                    && !self.locked(&player)
+                {
+                    for message in &notices {
+                        self.tell(&player, message, false);
+                    }
+                }
+            }
+        }
         {
             let state = self.0.lock().unwrap();
             if state.visuals.maps.is_empty() && state.bars.is_empty() && !state.has_deadlines() {

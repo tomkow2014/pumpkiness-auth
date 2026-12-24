@@ -48,8 +48,8 @@ def expect(events, expected):
 
 
 @contextmanager
-def connect(port, name="Tester"):
-    with socket.create_connection((mc.HOST, port), timeout=15) as sock:
+def connect(port, name="Tester", *, source=None):
+    with socket.create_connection((mc.HOST, port), timeout=15, source_address=source) as sock:
         bot = Client(sock, name, mc.HOST)
         events = queue.Queue()
 

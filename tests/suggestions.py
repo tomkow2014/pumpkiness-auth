@@ -46,6 +46,8 @@ def run(root):
 
         with connect(port, "Sam") as (_, other):
             expect(other, "Register with")
+            suggest("antibot", "a", ["attack"])
+            suggest("antibot attack", "st", ["start", "stop"])
             suggest("backup", "i", ["info"])
             console("pea backup")
             expect(logs, "Backup created")
