@@ -12,6 +12,7 @@ use pumpkin_plugin_api::{
 };
 use std::time::Instant;
 
+const VERSION: &str = concat!("PumpkinEssAuth v", env!("CARGO_PKG_VERSION"));
 const COMMANDS: &[(&str, &str, &str)] = &[
     ("2fa", "Verify a login code or omit it for status", "code"),
     (
@@ -134,6 +135,7 @@ fn help_lines() -> impl Iterator<Item = (&'static str, String)> {
                 "dialog",
                 "/pea dialog — Open the authentication screen".into(),
             ),
+            ("version", "/pea version — Show plugin version".into()),
             ("help", "/pea help — Show this help".into()),
             ("reload", format!("/pea reload — {RELOAD}")),
         ])
@@ -156,7 +158,17 @@ pub fn privileged(verb: &str) -> bool {
 }
 
 pub async fn manage(gate: &Gate, player: &Player, verb: &str, extra: bool) {
-    if verb == "reload" && extra {
+    if verb == "version" {
+        gate.tell(
+            player,
+            if extra {
+                "Usage: /pea version"
+            } else {
+                VERSION
+            },
+            extra,
+        );
+    } else if verb == "reload" && extra {
         gate.tell(player, "Usage: /pea reload", true);
     } else if verb != "reload" && (verb != "help" || extra) {
         gate.tell(player, "Usage: /pea help", true);
@@ -536,7 +548,36 @@ impl CommandHandler for Handler {
         server: Server,
         args: ConsumedArgs,
     ) -> Result<i32, CommandError> {
+        if sender.is_console() && self.verb == "version" {
+            sender.send_system_message(TextComponent::text(VERSION));
+            return Ok(1);
+        }
+        if sender.is_console() && self.verb == "import" {
+            let input = match args.get_value("source") {
+                Arg::Simple(v) | Arg::Msg(v) => v,
+                _ => String::new(),
+            };
+            let result = self
+                .gate
+                .0
+                .lock()
+                .unwrap()
+                .import_authme(&input, Instant::now());
+            return match result {
+                Ok(msg) => {
+                    sender.send_system_message(TextComponent::text(&msg));
+                    Ok(1)
+                }
+                Err(msg) => {
+                    sender.send_error(TextComponent::text(&msg));
+                    Ok(0)
+                }
+            };
+        }
         if sender.is_console() && self.verb == "help" {
+            sender.send_system_message(TextComponent::text(
+                "/pea import authme <file.csv> [confirm] — Import password accounts",
+            ));
             for (_, line) in help_lines() {
                 sender.send_system_message(crate::feedback::message(&line, false));
             }
@@ -601,6 +642,13 @@ pub async fn register(context: &Context, gate: &Gate) -> Result<(), String> {
     };
     let mut root = Command::new(&["pea".into()], "PumpkinEssAuth commands")
         .execute(handler("help", ""))
+        .then(CommandNode::literal("version").execute(handler("version", "")))
+        .then(
+            CommandNode::literal("import").then(
+                CommandNode::argument("source", &ArgumentType::String(StringType::Greedy))
+                    .execute(handler("import", "source")),
+            ),
+        )
         .then(CommandNode::literal("dialog").execute(handler("dialog", "")))
         .then(CommandNode::literal("help").execute(handler("help", "")))
         .then(CommandNode::literal("reload").execute(handler("reload", "")));

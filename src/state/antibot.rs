@@ -6,6 +6,7 @@ const MAX_IPS: usize = 4096;
 const MAX_RECENT: usize = 65536;
 const BLOCKED: &str = "Too many connection attempts from this IP address. Try again later.";
 const FULL: &str = "Too many players waiting to sign in from this IP address.";
+pub(super) const CLOSED: &str = "Registration is closed. Contact staff to get an account.";
 const RESTRICTED: &str = "Registration is temporarily closed during attack mode. Try again later.";
 
 #[derive(Default)]
@@ -145,6 +146,9 @@ impl State {
     }
 
     pub(super) fn registration_allowed(&mut self, now: Instant) -> Result<(), String> {
+        if !self.config.registration.enabled {
+            return Err(CLOSED.into());
+        }
         if self.restricted(now) {
             return Err(RESTRICTED.into());
         }
@@ -172,6 +176,9 @@ impl State {
         now: Instant,
     ) -> Result<(), &'static str> {
         let result = self.shield.record(&self.config, ip, now).and_then(|()| {
+            if !self.config.registration.enabled && self.lookup(name).is_none() {
+                return Err(CLOSED);
+            }
             if self.restricted(now) && self.lookup(name).is_none() {
                 return Err(RESTRICTED);
             }
@@ -198,7 +205,9 @@ impl State {
         if !self.waiting.contains_key(&id) {
             return None;
         }
-        let reason = if self.restricted(now) && self.lookup(name).is_none() {
+        let reason = if !self.config.registration.enabled && self.lookup(name).is_none() {
+            CLOSED
+        } else if self.restricted(now) && self.lookup(name).is_none() {
             RESTRICTED
         } else if self.waiting_full(self.addresses.get(&id).copied(), Some(id)) {
             FULL
@@ -257,6 +266,7 @@ impl State {
             self.shield.recent.clear();
             self.config.antibot.enabled = enabled;
         }
+        self.config.checkpoint(&path)?;
         Ok(())
     }
 
@@ -270,7 +280,9 @@ impl State {
                 let mode = self.shield.attack.as_ref().map_or("inactive".into(), |m| {
                     format!("active ({}, {}s remaining)", m.source, remaining(m))
                 });
-                let registration = if self.shield.attack.is_some() && a.restrict_registration {
+                let registration = if !self.config.registration.enabled {
+                    "closed"
+                } else if self.shield.attack.is_some() && a.restrict_registration {
                     "restricted"
                 } else {
                     "open"

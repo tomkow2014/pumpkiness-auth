@@ -1,0 +1,23 @@
+[
+  {"registration":false},
+  {"player":"Alice","command":"pea version"},
+  {"player":"Alice","expect":"PumpkinEssAuth v0.16.0"},
+  {"player":"Bob","command":"register"},
+  {"player":"Bob","expect":"Registration is closed"},
+  {"player":"Alice","command":"login demo-only-123"},
+  {"player":"Alice","expect":"Signed in. Welcome back!"},
+  {"pause":1.5},
+  {"registration":true},
+  {"player":"Bob","command":"register"},
+  {"pause":1},
+  {"player":"Bob","click":[330,226]},
+  {"player":"Bob","type":"demo-only-456"},
+  {"player":"Bob","key":"tab"},
+  {"player":"Bob","type":"demo-only-456"},
+  {"player":"Bob","click":[480,372]},
+  {"player":"Bob","expect":"Registered and signed in"},
+  {"stage":true},
+  {"pause":0.6},
+  {"player":"Alice","command":"emsg bob welcome bob"},
+  {"player":"Bob","expect":"[Alice → you] welcome bob"}
+]

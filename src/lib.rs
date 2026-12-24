@@ -25,6 +25,13 @@ use std::{
     time::Instant,
 };
 
+fn log_warning(message: &str) {
+    #[cfg(target_arch = "wasm32")]
+    pumpkin_plugin_api::logging::log(pumpkin_plugin_api::logging::LogLevel::Warn, message);
+    #[cfg(not(target_arch = "wasm32"))]
+    eprintln!("{message}");
+}
+
 fn log_error(message: &str) {
     #[cfg(target_arch = "wasm32")]
     pumpkin_plugin_api::logging::log(pumpkin_plugin_api::logging::LogLevel::Error, message);

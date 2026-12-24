@@ -177,6 +177,11 @@ impl Gate {
                 vec![password()],
                 vec![submit("Start setup", "enable")],
             )
+        } else if !matches!(state.prompt(&name), state::REGISTER | state::LOGIN) {
+            let prompt = state.prompt(&name);
+            drop(state);
+            self.tell(player, prompt, true);
+            return;
         } else if state.prompt(&name) == state::REGISTER {
             (
                 "Create your account",

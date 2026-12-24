@@ -15,6 +15,7 @@ default. Enable its integration separately in PumpkinEss under
 | Command | What happens |
 | --- | --- |
 | `/pea` or `/pea help` | List commands, including permitted admin commands once signed in. |
+| `/pea version` | Show the loaded PumpkinEssAuth version, even before login. |
 | `/captcha [code]` | Show the current challenge again or submit its four digits. |
 | `/register <password> <confirm>` | Repeat the same new password twice to claim your name and sign in. |
 | `/login <password>` or `/l <password>` | Sign in when prompted or after logging out. |
@@ -316,6 +317,31 @@ Ending attack mode leaves issued challenges in place. Reloading with
 The block pattern is a lightweight check against simple automated clients.
 Keep connection and password rate limits in place.
 
+### Importing AuthMe accounts
+
+Use the main server console while the server is empty. Put a UTF-8 CSV
+(up to 4 MiB) directly in `plugins/data/pumpkinessauth/`. Export only the
+exact player name and password hash. A header is optional for two columns
+in that order. With a header, the importer prefers `realname`, then
+`nickname`, then `username`, and looks for `hash` or `password`.
+
+1. Run `pea import authme accounts.csv` to validate the entire file.
+2. Check the count and run `pea import authme accounts.csv confirm` within
+   60 seconds. The plugin verifies the file contents again, creates a
+   backup, then inserts all accounts in one transaction.
+3. Verify login and securely remove the CSV from the server. Treat the
+   source file and any backups as sensitive.
+
+Names must use ASCII letters, digits or underscores and meet configured
+length limits. Existing or duplicate names, including case variants, cancel
+the import. Supported formats are [AuthMe salted SHA-256](https://github.com/AuthMe/AuthMeReloaded/blob/master/samples/website_integration/Sha256.php)
+(`$SHA$salt$digest`) and bcrypt (`$2a$`, `$2b$`, `$2y$`, cost 4–14,
+passwords up to 72 bytes). Reset unsupported passwords before migrating.
+The first successful password login replaces the imported hash with scrypt.
+Imported accounts bind to a UUID on first login. Avoid forcing login for an
+unverified identity. UUIDs, 2FA, sessions, IPs and player data are not imported.
+Plan for authenticator reenrollment before opening access.
+
 ### Account privacy and deletion
 
 `/pea info` completes matching registered names, including offline accounts,
@@ -354,7 +380,7 @@ cargo test --locked --release
 2. For a standalone offline Java server, set `online_mode = false` in the
    existing `[networking.java]` section of `pumpkin.toml`. Keep access private
    during setup. Approve `fs.write.data` when loading the plugin.
-3. Verify `Loaded pumpkinessauth (0.15.1)` and test the login gate before
+3. Verify `Loaded pumpkinessauth (0.16.0)` and test the login gate before
    allowing players in. Have trusted players claim existing names first,
    especially staff. Anyone who connects first can claim an unregistered name.
 
@@ -415,8 +441,13 @@ the rebuilt database. It refuses to overwrite an existing database this way.
 ## Configure
 
 The plugin creates `plugins/data/pumpkinessauth/config.toml` on first load.
-If `config.toml` is missing at startup, the plugin imports any existing
-`config.yml` and keeps it untouched. Edit only the TOML file after migration.
+On first migration, an existing `config.yml` is imported and left untouched.
+After successful validation, Auth saves the effective settings in
+`config.last-good.toml`. If the main file is missing or invalid on startup,
+Auth uses that copy, logs a warning and flags recovery in `/pea stats`.
+Fix the original file and run `/pea reload`. Check security settings because
+the recovery copy may predate recent edits. If both files are invalid, Auth
+refuses connections. Edit only the main TOML file.
 Run `/pea reload` after editing. Invalid or missing files leave the active
 configuration unchanged. Reload keeps signed-in players, current deadlines
 and pending cooldowns. Changes to waiting protections apply the next time
@@ -439,8 +470,12 @@ action_bar = true
 particles = true
 sound = true
 
+[registration]
+enabled = true  # Allow players to register. Staff can still use /pea forceregister.
+
 [ip_limits]
 registrations = 0
+registration_window_hours = 0  # Count registrations within this many hours (0 = all time)
 logged_in = 0  # Players signed in at once per IP (0 = unlimited)
 unauthenticated = 0  # Players waiting to register or sign in per IP (0 = unlimited)
 
@@ -537,6 +572,15 @@ operator_reset_console_only = true  # Only the server console can reset an opera
 - All three IP limits default to unlimited (`0`). Use the real client IP when
   forwarding connections. Families and other players behind the same public
   address share the limits.
+- When registration is closed, new names are rejected before spawn.
+  Players already waiting cannot register. Existing accounts can log in.
+- Auth warns once per startup if multiple connected players share a
+  loopback IP. Check proxy forwarding. The warning leaves limits and
+  reconnect sessions unchanged.
+- `registration_window_hours` limits counting to a rolling window. For
+  example, with 3 registrations in 24 hours, a slot opens when the oldest
+  registration reaches 24 hours. Accounts remain intact. An unknown
+  registration time counts conservatively if the IP is recorded.
 - `registrations` counts accounts created from each IP. When enabled, new
   accounts store their registration IP in the account database. Accounts
   with neither registration limits nor IP recording enabled, or by offline
@@ -689,6 +733,10 @@ Run `python3 -B tests/permissions.py` with a sibling PumpkinEssPerms release bui
 
 Run `python3 -B tests/security.py` to exercise password rules, persisted
 lockouts and missing-database refusal on a disposable Java server.
+
+Run `python3 -B tests/release16.py` for migration, recovery and registration
+limits. From plugin-dev, run `python3 auth/tests/release16_demo.py artifacts/FRESH`
+with an unused directory to record a two-client demonstration.
 
 Run `python3 -B tests/captcha.py` for challenge admission, Java dialog and
 chat prompts, restored sessions, timeout and configuration reloads.

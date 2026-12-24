@@ -58,8 +58,13 @@ impl State {
             .filter(|ticket| ticket.expires > now)
             .count();
         let a = &self.activity;
+        let warning = if self.recovered {
+            "WARNING: Using config.last-good.toml. Fix config.toml and run /pea reload.\n"
+        } else {
+            ""
+        };
         format!(
-            "Registered accounts: {}\nAuthenticated players: {}\nAwaiting login: {login}\nAwaiting registration: {}\nReconnect sessions: {tickets}\nLocked accounts: {names}\nLocked addresses: {ips}\nSince startup\nPassword logins: {}\nFailed logins: {}\nNew registrations: {}\nRestored sessions: {}\nAccounts with 2FA: {}\nAwaiting 2FA: {pending}\nPending enrollments: {}\n2FA lockouts: {}\nRecovery codes used: {}",
+            "{warning}Registered accounts: {}\nAuthenticated players: {}\nAwaiting login: {login}\nAwaiting registration: {}\nReconnect sessions: {tickets}\nLocked accounts: {names}\nLocked addresses: {ips}\nSince startup\nPassword logins: {}\nFailed logins: {}\nNew registrations: {}\nRestored sessions: {}\nAccounts with 2FA: {}\nAwaiting 2FA: {pending}\nPending enrollments: {}\n2FA lockouts: {}\nRecovery codes used: {}",
             self.accounts.len(),
             self.sessions.len(),
             self.waiting.len() - login - pending,

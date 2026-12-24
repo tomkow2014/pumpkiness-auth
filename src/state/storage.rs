@@ -147,6 +147,18 @@ impl Store {
     }
 
     pub(super) fn update(&self, old: Option<&str>, new: Option<(&str, &Account)>) -> Result<()> {
+        self.write_rows(old, new.into_iter())
+    }
+
+    pub(super) fn insert_batch(&self, rows: &[(String, Account)]) -> Result<()> {
+        self.write_rows(None, rows.iter().map(|(name, a)| (name.as_str(), a)))
+    }
+
+    fn write_rows<'a>(
+        &self,
+        old: Option<&str>,
+        rows: impl Iterator<Item = (&'a str, &'a Account)>,
+    ) -> Result<()> {
         if !self.available() {
             return Err("Database unavailable".into());
         }
@@ -159,11 +171,12 @@ impl Store {
             {
                 return Err("Account missing".into());
             }
-            if let Some((name, value)) = new
-                && t.insert(name, serde_json::to_vec(value)?.as_slice())?
+            for (name, value) in rows {
+                if t.insert(name, serde_json::to_vec(value)?.as_slice())?
                     .is_some()
-            {
-                return Err("Duplicate account".into());
+                {
+                    return Err("Duplicate account".into());
+                }
             }
             tx.open_table(META)?
                 .insert("count", t.len()?.to_string().as_str())?;

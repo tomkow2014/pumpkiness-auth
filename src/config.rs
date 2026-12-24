@@ -8,6 +8,7 @@ pub struct Config {
     pub api: crate::state::api::Config,
     pub messages: std::collections::BTreeMap<String, String>,
     pub languages: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+    pub registration: Registration,
     pub ip_limits: IpLimits,
     pub connection_limits: ConnectionLimits,
     pub antibot: Antibot,
@@ -32,7 +33,57 @@ pub struct Administration {
     pub allow_unregister: bool,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Registration {
+    pub enabled: bool,
+}
+impl Default for Registration {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
 impl Config {
+    pub fn startup(path: &Path) -> io::Result<(Self, bool)> {
+        let good = path.with_file_name("config.last-good.toml");
+        let result = if !path.try_exists()?
+            && (good.try_exists()?
+                || (path.with_file_name("auth.initialized").try_exists()?
+                    && !path.with_extension("yml").try_exists()?))
+        {
+            Err(io::Error::other("Missing config.toml"))
+        } else {
+            Self::load(path)
+        };
+        match result {
+            Ok(cfg) => {
+                cfg.checkpoint(path)?;
+                Ok((cfg, false))
+            }
+            Err(e) if good.is_file() => {
+                let cfg = Self::load(&good).map_err(|err| {
+                    io::Error::other(format!("config.toml: {e}. Recovery copy: {err}"))
+                })?;
+                crate::log_error(&format!(
+                    "Cannot load config.toml: {e}. Using config.last-good.toml. Fix config.toml and run /pea reload."
+                ));
+                Ok((cfg, true))
+            }
+            Err(e) => Err(e),
+        }
+    }
+    pub fn checkpoint(&self, path: &Path) -> io::Result<()> {
+        let good = path.with_file_name("config.last-good.toml");
+        let tmp = good.with_extension("toml.tmp");
+        let data = toml::to_string_pretty(self).map_err(io::Error::other)?;
+        if fs::read_to_string(&good).is_ok_and(|old| old == data) {
+            return Ok(());
+        }
+        fs::write(&tmp, data)?;
+        fs::rename(tmp, good)
+    }
+
     pub fn translated(&self, locale: &str, key: &str, fallback: &str) -> String {
         let locale = locale.to_ascii_lowercase().replace('-', "_");
         let language = locale.split('_').next().unwrap_or_default();
@@ -70,6 +121,7 @@ impl Default for LoginEffects {
 #[serde(default, deny_unknown_fields)]
 pub struct IpLimits {
     pub registrations: usize,
+    pub registration_window_hours: u32,
     pub logged_in: usize,
     pub unauthenticated: usize,
 }
@@ -173,6 +225,12 @@ fn commented(input: &str) -> String {
                     "Create automatic backups when account or lockout data changes"
                 }
                 ("backups", "keep") => "Number to keep per type (automatic and manual)",
+                ("registration", "enabled") => {
+                    "Allow players to register. Staff can still use /pea forceregister."
+                }
+                ("ip_limits", "registration_window_hours") => {
+                    "Count registrations within this many hours (0 = all time)"
+                }
                 ("ip_limits", "registrations") => {
                     "Accounts per IP (0 = unlimited). Stores the IP when enabled."
                 }

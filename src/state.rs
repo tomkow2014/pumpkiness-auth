@@ -2,6 +2,7 @@ mod administration;
 mod antibot;
 pub mod api;
 pub mod captcha;
+mod import;
 pub(crate) mod storage;
 pub mod two_factor;
 use administration::{Activity, Confirmation};
@@ -43,6 +44,8 @@ pub(crate) struct Account {
     registration_ip: Option<IpAddr>,
     #[serde(default)]
     exact_name: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    imported: Option<String>,
     salt: [u8; 16],
     hash: [u8; 32],
 }
@@ -77,6 +80,9 @@ pub struct State {
     waiting: HashMap<u32, (bool, u32)>,
     pub bars: HashMap<u32, u64>,
     pub config: Config,
+    recovered: bool,
+    warned_proxy: bool,
+    import_preview: Option<([u8; 32], Instant)>,
     locks: Lockouts,
     budget: Budget,
     verifying: HashSet<u32>,
@@ -96,7 +102,7 @@ pub struct State {
 
 impl State {
     pub fn load(directory: PathBuf) -> io::Result<Self> {
-        let config = Config::load(&directory.join("config.toml"))?;
+        let (config, recovered) = Config::startup(&directory.join("config.toml"))?;
         let path = directory.join("auth.redb");
         let (store, accounts) =
             storage::Store::load(&directory, &config.backups).map_err(io::Error::other)?;
@@ -111,6 +117,9 @@ impl State {
             waiting: HashMap::new(),
             bars: HashMap::new(),
             config,
+            recovered,
+            warned_proxy: false,
+            import_preview: None,
             locks: Lockouts::load(store.clone(), "lockouts")?,
             store,
             backups: Default::default(),
@@ -134,6 +143,9 @@ impl State {
         // Missing settings during a manual reload should not reset a live server.
         fs::metadata(&path)?;
         let config = Config::load(&path)?;
+        config.checkpoint(&path)?;
+        self.recovered = false;
+        self.import_preview = None;
         let policy_changed = config.two_factor != self.config.two_factor
             || config.administration.ignore_native_ops
                 != self.config.administration.ignore_native_ops
@@ -224,7 +236,20 @@ impl State {
 
     pub fn set_address(&mut self, entity: u32, ip: Option<IpAddr>) {
         if let Some(ip) = ip {
-            self.addresses.insert(entity, ip.to_canonical());
+            let ip = ip.to_canonical();
+            if !self.warned_proxy
+                && ip.is_loopback()
+                && self
+                    .addresses
+                    .iter()
+                    .any(|(&id, &addr)| id != entity && addr == ip)
+            {
+                self.warned_proxy = true;
+                crate::log_warning(
+                    "Multiple players share a loopback address. Check proxy IP forwarding. Reconnect sessions and IP limits may affect unrelated players.",
+                );
+            }
+            self.addresses.insert(entity, ip);
         } else {
             self.addresses.remove(&entity);
         }
@@ -338,6 +363,8 @@ impl State {
     pub fn prompt(&self, name: &str) -> &'static str {
         if self.lookup(name).is_some() {
             LOGIN
+        } else if !self.config.registration.enabled {
+            antibot::CLOSED
         } else if self.case_taken(name) {
             CASE_TAKEN
         } else {
@@ -432,10 +459,13 @@ impl State {
                     .get(&id)
                     .copied()
                     .ok_or("Cannot determine your IP address.")?;
+                let hours = self.config.ip_limits.registration_window_hours;
+                let now = jiff::Timestamp::now().as_second();
                 if self
                     .accounts
                     .values()
-                    .filter(|a| a.registration_ip == Some(ip))
+                    .filter(|a| a.registration_ip == Some(ip) && a.in_window(hours, now))
+                    .take(limit)
                     .count()
                     >= limit
                 {
@@ -458,6 +488,7 @@ impl State {
             uuid,
             registration_ip,
             exact_name: true,
+            imported: None,
             salt: [0; 16],
             hash: [0; 32],
         };
@@ -475,6 +506,7 @@ impl State {
         name: &str,
         uuid: String,
         verified: Option<[u8; 16]>,
+        upgrade: Option<[u8; 32]>,
     ) -> Result<(), String> {
         if !self.store.available() {
             return Err(UNAVAILABLE.into());
@@ -504,7 +536,15 @@ impl State {
                 .copied()
                 .filter(|_| self.config.administration.show_ips);
         }
-        if !account.exact_name || account.uuid.is_none() || (verified.is_some() && !challenge) {
+        if let Some(hash) = upgrade {
+            account.imported = None;
+            account.hash = hash;
+        }
+        if upgrade.is_some()
+            || !account.exact_name
+            || account.uuid.is_none()
+            || (verified.is_some() && !challenge)
+        {
             account.uuid = Some(uuid);
             account.exact_name = true;
             self.save(Some(&key), name, account)?;
@@ -603,7 +643,7 @@ impl State {
             ("forcelogin", []) => {
                 let (id, uuid) = online.ok_or("Player must be online.")?;
                 self.check_capacity(id)?;
-                self.finish_login(id, name, uuid, None)?;
+                self.finish_login(id, name, uuid, None, None)?;
                 return Ok(self
                     .factor_prompt(id)
                     .unwrap_or("Signed in by an administrator."));
@@ -647,7 +687,7 @@ impl State {
         if let Some(p) = password {
             account.verify(p)?;
         }
-        self.finish_login(entity, name, uuid, password.map(|_| account.salt))
+        self.finish_login(entity, name, uuid, password.map(|_| account.salt), None)
     }
 
     #[cfg(test)]
@@ -708,9 +748,11 @@ impl State {
             return Err(prompt.into());
         }
         let key = self.lookup(name).map(str::to_owned);
+        if verb == "register" && key.is_none() {
+            self.registration_allowed(now)?;
+        }
         match (verb.as_str(), args.as_slice(), key) {
             ("register", [password, confirm], None) => {
-                self.registration_allowed(now)?;
                 self.check_capacity(entity)?;
                 self.throttle(name, now, self.config.cooldowns.register_seconds)?;
                 if password != confirm {
@@ -735,7 +777,8 @@ impl State {
                 let ip = self.addresses.get(&entity).copied();
                 self.locks.check(&key, ip, now)?;
                 self.throttle(&key, now, self.config.cooldowns.login_seconds)?;
-                if let Err(e) = self.reserve(1) {
+                let imported = self.accounts[&key].imported.clone();
+                if let Err(e) = self.reserve(if imported.is_some() { 2 } else { 1 }) {
                     self.retries.remove(&key);
                     return Err(e);
                 }
@@ -748,6 +791,7 @@ impl State {
                     ip,
                     salt: self.accounts[&key].salt,
                     hash: self.accounts[&key].hash,
+                    imported,
                     password,
                 }))
             }
@@ -772,13 +816,22 @@ pub struct LoginCheck<'a> {
     salt: [u8; 16],
     hash: [u8; 32],
     password: &'a str,
+    imported: Option<String>,
 }
 
-pub struct Checked<'a>(LoginCheck<'a>, Result<(), String>);
+pub struct Checked<'a>(LoginCheck<'a>, Result<Option<[u8; 32]>, String>);
 
 impl<'a> LoginCheck<'a> {
     pub fn verify(self) -> Checked<'a> {
-        let result = verify_password(self.password, &self.salt, &self.hash);
+        let result = if let Some(value) = &self.imported {
+            import::verify(self.password, value).and_then(|()| {
+                derive(self.password, &self.salt)
+                    .map(Some)
+                    .map_err(String::from)
+            })
+        } else {
+            verify_password(self.password, &self.salt, &self.hash).map(|()| None)
+        };
         Checked(self, result)
     }
 }
@@ -802,7 +855,7 @@ impl Checked<'_> {
             || state
                 .accounts
                 .get(&key)
-                .is_none_or(|current| current.salt != salt)
+                .is_none_or(|current| current.salt != salt || current.imported != check.imported)
         {
             return Err("Login state changed. Please retry.".into());
         }
@@ -824,7 +877,7 @@ impl Checked<'_> {
             }
             return Err(message);
         }
-        state.finish_login(entity, &name, uuid, Some(salt))?;
+        state.finish_login(entity, &name, uuid, Some(salt), result?)?;
         Ok(state
             .factor_prompt(entity)
             .unwrap_or("Signed in. Welcome back!"))
@@ -832,13 +885,31 @@ impl Checked<'_> {
 }
 
 impl Account {
+    fn in_window(&self, hours: u32, now: i64) -> bool {
+        hours == 0
+            || self
+                .registered
+                .as_deref()
+                .and_then(|s| {
+                    s.strip_suffix(" UTC").and_then(|s| {
+                        format!("{}Z", s.replace(' ', "T"))
+                            .parse::<jiff::Timestamp>()
+                            .ok()
+                    })
+                })
+                .is_none_or(|stamp| stamp.as_second() > now - i64::from(hours) * 3600)
+    }
     fn set_password(&mut self, password: &str) -> Result<(), String> {
         getrandom::fill(&mut self.salt).map_err(|_| UNAVAILABLE)?;
         self.hash = derive(password, &self.salt)?;
+        self.imported = None;
         Ok(())
     }
 
     fn verify(&self, password: &str) -> Result<(), String> {
+        if let Some(value) = &self.imported {
+            return import::verify(password, value);
+        }
         verify_password(password, &self.salt, &self.hash)
     }
 }
