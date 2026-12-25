@@ -101,6 +101,8 @@ impl State {
             | "require2fa"
             | "unrequire2fa"
             | "info"
+            | "audit"
+            | "history"
             | "unlock"
             | "forceunregister"
             | "forcechangepassword" => {

@@ -1,0 +1,18 @@
+[
+  {"player":"Alice","command":"register demo-only-123 demo-only-123"},
+  {"player":"Alice","expect":"Registered and signed in"},
+  {"pause":1},
+  {"player":"Alice","key":"slash"},{"player":"Alice","type":"pea info a"},{"pause":0.6},{"player":"Alice","key":"tab"},{"player":"Alice","key":"enter"},
+  {"player":"Alice","expect":"[History]"},
+  {"pause":2},
+  {"player":"Alice","key":"chat"},{"pause":0.6},{"player":"Alice","click":[48,446]},
+  {"player":"Alice","expect":"Account history Alice"},
+  {"player":"Alice","expect":"Account unlocked"},
+  {"pause":2},
+  {"player":"Alice","command":"pea antibot attack start 60"},
+  {"player":"Alice","expect":"Attack mode started"},
+  {"player":"Alice","command":"pea audit"},
+  {"player":"Alice","expect":"Security audit"},
+  {"player":"Alice","expect":"by Alice"},
+  {"pause":2}
+]

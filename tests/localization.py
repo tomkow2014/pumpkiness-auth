@@ -48,7 +48,7 @@ version="Build {version}"
         assert "[antibot]" in server.read_text()
         for bot, events, title in [(alice, a, "Version"), (bob, b, "Build")]:
             bot.command("pea version")
-            expect(events, title + " 0.17.0")
+            expect(events, title + " 0.18.0")
         bob.command("register")
         expect(b, "form")
         for part in [b"Custom title", b"Submit now", b"Custom input", b"#123456", b"/register"]:
@@ -59,17 +59,17 @@ version="Build {version}"
         console("pea reload")
         expect(logs, "Invalid placeholders")
         bob.command("pea version")
-        expect(b, "Build 0.17.0")
+        expect(b, "Build 0.18.0")
         other.write_text('[commands]\nversion="Changed {version}"\n')
         console("pea reload")
         expect(logs, "configuration reloaded")
         bob.command("pea version")
-        expect(b, "Changed 0.17.0")
+        expect(b, "Changed 0.18.0")
         config.write_text('locale="en_US"\nuse_client_locale=false\n')
         console("pea reload")
         expect(logs, "configuration reloaded")
         bob.command("pea version")
-        expect(b, "Version 0.17.0")
+        expect(b, "Version 0.18.0")
 
 
 if __name__ == "__main__":

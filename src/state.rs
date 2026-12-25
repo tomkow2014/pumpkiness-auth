@@ -1,4 +1,6 @@
 mod administration;
+pub mod audit;
+use audit::Event;
 mod antibot;
 pub mod api;
 pub mod captcha;
@@ -70,6 +72,7 @@ struct Reconnect {
 }
 
 pub struct State {
+    audit: Option<audit::Log>,
     shield: antibot::Shield,
     pub captchas: HashMap<u32, captcha::Challenge>,
     feed: api::Feed,
@@ -108,6 +111,7 @@ impl State {
         let (store, accounts) =
             storage::Store::load(&directory, &config.backups).map_err(io::Error::other)?;
         Ok(Self {
+            audit: audit::Log::open(&directory, &config.audit),
             shield: Default::default(),
             captchas: Default::default(),
             feed: Default::default(),
@@ -137,6 +141,12 @@ impl State {
             reconnects: HashMap::new(),
             retries: HashMap::new(),
         })
+    }
+
+    pub fn reload_by(&mut self, actor: &str) -> io::Result<()> {
+        self.reload()?;
+        self.record(Event::Reload, None, Some(actor), None);
+        Ok(())
     }
 
     pub fn reload(&mut self) -> io::Result<()> {
@@ -177,6 +187,10 @@ impl State {
         }
         self.shield.reconfigure(&self.config, &config);
         self.config = config;
+        if self.audit.is_none() {
+            self.audit = audit::Log::open(path.parent().unwrap(), &self.config.audit);
+        }
+        self.audit_cleanup(true);
         if self.config.antibot.captcha.mode == crate::config::CaptchaMode::Off {
             let now = Instant::now();
             for (id, _) in std::mem::take(&mut self.captchas) {
@@ -301,6 +315,7 @@ impl State {
             }
             self.feed.methods.insert(entity, "session");
             self.activity.restored += 1;
+            self.record(Event::Restored, Some(name), None, ip);
             self.waiting.remove(&entity);
             self.deadlines.remove(&entity);
             self.sessions
@@ -564,6 +579,7 @@ impl State {
         self.factors.clear(entity);
         if verified.is_some() {
             self.activity.logins += 1;
+            self.personal(Event::Login, name, entity);
         }
         self.waiting.remove(&entity);
         self.deadlines.remove(&entity);
@@ -725,6 +741,7 @@ impl State {
         if self.signed_in(entity) {
             return match (verb.as_str(), args.as_slice()) {
                 ("logout", []) => {
+                    self.personal(Event::Logout, name, entity);
                     self.join(entity, name, now);
                     Ok(Action::Done("Signed out. Use /login <password>."))
                 }
@@ -732,6 +749,7 @@ impl State {
                 ("changepassword", [old, new, ..]) => {
                     self.sensitive(entity, name, &args[2..], now)?;
                     self.change(name, Some(old), new, now)?;
+                    self.personal(Event::Password, name, entity);
                     self.visuals.forms.remove(&entity);
                     self.factors.clear(entity);
                     self.sessions.insert(entity, Session::NonResumable);
@@ -762,6 +780,7 @@ impl State {
                     return Err("Passwords do not match.".into());
                 }
                 self.register(name, Some(uuid), password, Some(entity))?;
+                self.personal(Event::Registered, name, entity);
                 if self.required(entity, &self.accounts[name]) {
                     self.challenge(entity, name, false, true, now);
                     return Ok(Action::Done(two_factor::ENROLL));
@@ -875,7 +894,9 @@ impl Checked<'_> {
                 .cooldown_seconds
                 .max(state.config.cooldowns.login_seconds);
             let (message, kick) = state.locks.failed(&key, ip, config, seconds, now, error);
+            state.record(Event::Failed, Some(&key), None, ip);
             if kick {
+                state.record(Event::Locked, Some(&key), None, ip);
                 state.kicks.insert(entity, seconds);
             }
             return Err(message);

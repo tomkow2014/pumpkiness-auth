@@ -175,6 +175,7 @@ impl State {
         ip: Option<IpAddr>,
         now: Instant,
     ) -> Result<(), &'static str> {
+        let active = self.shield.attack.as_ref().is_some_and(|a| a.until > now);
         let result = self.shield.record(&self.config, ip, now).and_then(|()| {
             if !self.config.registration.enabled && self.lookup(name).is_none() {
                 return Err(CLOSED);
@@ -193,6 +194,9 @@ impl State {
             }
             Ok(())
         });
+        if !active && self.shield.attack.as_ref().is_some_and(|a| a.until > now) {
+            self.record(super::Event::AutomaticAttack, None, None, None);
+        }
         if result.is_err() {
             self.shield.rejected += 1;
         }

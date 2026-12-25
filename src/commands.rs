@@ -1,4 +1,4 @@
-use crate::Gate;
+use crate::{Gate, state::audit::Event};
 use pumpkin_plugin_api::{
     Context, Player, Server,
     command::{
@@ -36,6 +36,8 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("info", "Inspect an account", "player"),
     ("backup", "Create or inspect authentication backups", ""),
     ("antibot", "Manage automatic protection and attack mode", ""),
+    ("history", "Show account history", "player"),
+    ("audit", "Show security and administrative events", ""),
     ("stats", "Show authentication statistics", ""),
     ("unlock", "Clear account penalties", "player"),
     ("unlockip", "Clear address penalties", "address"),
@@ -107,6 +109,12 @@ fn help_lines() -> impl Iterator<Item = (&'static str, String)> {
             if matches!(verb, "changepassword" | "unregister") {
                 usage.push_str(" [2fa-code]");
             }
+            if verb == "audit" {
+                usage.push_str(" [player] [page]");
+            }
+            if verb == "history" {
+                usage.push_str(" [page]");
+            }
             if verb == "login" {
                 usage.push_str(" (alias /l)");
             }
@@ -151,6 +159,8 @@ pub fn privileged(verb: &str) -> bool {
             | "backup"
             | "antibot"
             | "stats"
+            | "history"
+            | "audit"
             | "unlock"
             | "unlockip"
     ) || verb.starts_with("force")
@@ -201,7 +211,7 @@ pub async fn manage(gate: &Gate, player: &Player, verb: &str, extra: bool) {
             true,
         );
     } else {
-        let result = gate.0.lock().unwrap().reload();
+        let result = gate.0.lock().unwrap().reload_by(&player.get_name());
         match result {
             Ok(()) => gate.tell(player, RELOADED, false),
             Err(e) => gate.tell(player, &format!("Could not reload config.toml. {e}"), true),
@@ -225,11 +235,43 @@ pub async fn admin(
     input: &str,
 ) -> Result<String, String> {
     let now = Instant::now();
+    let staff = actor.map(|p| p.get_name()).unwrap_or_default();
+    let by = Some(staff.as_str());
+    if matches!(verb, "audit" | "history") {
+        let lang = actor.map(crate::locale::language).unwrap_or_default();
+        return gate
+            .0
+            .lock()
+            .unwrap()
+            .history(verb == "audit", input, &lang);
+    }
     if verb == "antibot" {
-        return gate.0.lock().unwrap().antibot(input, now);
+        let mut state = gate.0.lock().unwrap();
+        let reply = state.antibot(input, now)?;
+        let words = input.split_whitespace().collect::<Vec<_>>();
+        let event = match words.as_slice() {
+            ["attack", "start", ..] => Event::StartAttack,
+            ["attack", "stop"] => Event::StopAttack,
+            ["enable"] => Event::EnableShield,
+            ["disable"] => Event::DisableShield,
+            ["unblock", ip] => {
+                state.record(Event::Unblock, None, by, ip.parse().ok());
+                return Ok(reply);
+            }
+            _ => return Ok(reply),
+        };
+        state.record(event, None, by, None);
+        return Ok(reply);
     }
     if verb == "backup" {
-        return gate.0.lock().unwrap().backup(actor.is_none(), input, now);
+        let mut state = gate.0.lock().unwrap();
+        let reply = state.backup(actor.is_none(), input, now)?;
+        match input.split_whitespace().collect::<Vec<_>>().as_slice() {
+            [] => state.record(Event::Backup, None, by, None),
+            ["restore", _, "confirm"] => state.record(Event::Restore, None, by, None),
+            _ => {}
+        }
+        return Ok(reply);
     }
     if verb == "stats" {
         if !input.trim().is_empty() {
@@ -261,7 +303,10 @@ pub async fn admin(
         return Err(usage());
     }
     if verb == "unlockip" {
-        return gate.0.lock().unwrap().unlock(name, true);
+        let mut state = gate.0.lock().unwrap();
+        let reply = state.unlock(name, true)?;
+        state.record(Event::UnlockIp, None, by, name.parse().ok());
+        return Ok(reply);
     }
     let target = server
         .get_all_players()
@@ -274,7 +319,10 @@ pub async fn admin(
         gate.check_protected(server, name, target.as_ref()).await?;
     }
     if verb == "unlock" {
-        return gate.0.lock().unwrap().unlock(name, false);
+        let mut state = gate.0.lock().unwrap();
+        let reply = state.unlock(name, false)?;
+        state.record(Event::Unlock, Some(name), by, None);
+        return Ok(reply);
     }
     if let Some(player) = &target {
         gate.refresh_access(server, player).await;
@@ -304,6 +352,16 @@ pub async fn admin(
                     "Confirm within 30s with /pea reset2fa {name} confirm."
                 ));
             }
+            state.record(
+                match verb {
+                    "reset2fa" => Event::ResetFactor,
+                    "require2fa" => Event::RequireFactor,
+                    _ => Event::UnrequireFactor,
+                },
+                Some(name),
+                by,
+                None,
+            );
             if let Some((id, _)) = online {
                 state.join(id, name, now);
             }
@@ -324,12 +382,25 @@ pub async fn admin(
             .lock()
             .unwrap()
             .info(name, online.map(|v| v.0), now)?;
-        if !shared.is_empty() {
-            if let Some(player) = actor {
-                gate.tell(player, &text, false);
-                crate::feedback::shared_accounts(player, &shared);
+        if let Some(player) = actor {
+            let history = player.has_permission(permission("history")).await
+                && gate.0.lock().unwrap().config.audit.enabled;
+            if gate.locked(player) {
                 return Ok(String::new());
             }
+            gate.tell(player, &text, false);
+            crate::feedback::shared_accounts(player, &shared);
+            if history {
+                let button = crate::feedback::component(
+                    &crate::locale::player(player, "[History]"),
+                    "highlight",
+                )
+                .click_run_command(&format!("/pea history {name}"));
+                player.send_system_message(button, false);
+            }
+            return Ok(String::new());
+        }
+        if !shared.is_empty() {
             text.push_str(&format!(
                 "\nRegistration IP shared with: {}",
                 shared.join(", ")
@@ -352,16 +423,30 @@ pub async fn admin(
             actor.map(|p| p.as_entity().get_id()),
             name,
             target.as_ref(),
-            Removal::Admin,
+            Removal::Admin(&staff),
             args.first().copied().unwrap_or(""),
         )
         .await;
     }
-    let message = gate
-        .0
-        .lock()
-        .unwrap()
-        .admin(verb, name, online, &args, Instant::now())?;
+    let message = {
+        let mut state = gate.0.lock().unwrap();
+        let id = online.as_ref().map(|p| p.0);
+        let msg = state.admin(verb, name, online, &args, Instant::now())?;
+        let event = match verb {
+            "forceregister" => Event::ForceRegister,
+            "forcechangepassword" => Event::ResetPassword,
+            "forcelogin" if id.is_some_and(|id| !state.signed_in(id)) => {
+                if let Some(challenge) = id.and_then(|id| state.factors.pending.get_mut(&id)) {
+                    challenge.actor = Some(staff.clone());
+                }
+                Event::ForceChallenge
+            }
+            "forcelogin" => Event::ForceLogin,
+            _ => Event::ForceLogout,
+        };
+        state.record(event, Some(name), by, None);
+        msg
+    };
     if let Some(player) = target {
         if gate.locked(&player) {
             gate.protect(&player).await;
@@ -373,8 +458,8 @@ pub async fn admin(
     Ok(format!("{name}: {message}"))
 }
 
-pub enum Removal {
-    Admin,
+pub enum Removal<'a> {
+    Admin(&'a str),
     Player { prefixed: bool },
 }
 
@@ -384,7 +469,7 @@ pub async fn unregister(
     actor: Option<u32>,
     name: &str,
     target: Option<&Player>,
-    removal: Removal,
+    removal: Removal<'_>,
     input: &str,
 ) -> Result<String, String> {
     if matches!(removal, Removal::Player { .. }) {
@@ -409,18 +494,28 @@ pub async fn unregister(
         if !state.unregister(
             actor,
             name,
-            matches!(removal, Removal::Admin),
+            matches!(removal, Removal::Admin(_)),
             input,
             Instant::now(),
         )? {
             let command = match removal {
-                Removal::Admin => format!("/pea forceunregister {name} confirm"),
+                Removal::Admin(_) => format!("/pea forceunregister {name} confirm"),
                 Removal::Player { prefixed: true } => "/pea unregister confirm".into(),
                 Removal::Player { prefixed: false } => "/unregister confirm".into(),
             };
             return Ok(format!(
                 "Anyone could claim {name} and access their player data. Confirm within 30s with {command}."
             ));
+        }
+        match removal {
+            Removal::Admin(staff) => {
+                state.record(Event::ForceDelete, Some(name), Some(staff), None)
+            }
+            Removal::Player { .. } => {
+                if let Some(id) = id {
+                    state.personal(Event::Deleted, name, id)
+                }
+            }
         }
         if let Some(id) = id {
             state.disconnect(id);
@@ -584,7 +679,7 @@ impl CommandHandler for Handler {
             return Ok(1);
         }
         if sender.is_console() && self.verb == "reload" {
-            let result = self.gate.0.lock().unwrap().reload();
+            let result = self.gate.0.lock().unwrap().reload_by("");
             return match result {
                 Ok(()) => {
                     sender.send_system_message(notice(RELOADED));
@@ -673,7 +768,7 @@ pub async fn register(context: &Context, gate: &Gate) -> Result<(), String> {
         if matches!(name, "pea" | "reload" | "forceunregister2fa") {
             continue;
         }
-        if matches!(name, "backup" | "antibot") {
+        if matches!(name, "backup" | "antibot" | "audit" | "history") {
             let tail = CommandNode::argument("action", &ArgumentType::String(StringType::Greedy))
                 .execute(handler(name, "action"));
             root = root.then(

@@ -105,6 +105,10 @@ def run(root):
             expect(events, "Signed in.")
             bot.command("2fa")
             expect(events, "7/8")
+            console("pea history Tester")
+            expect(logs, "Recovery code used")
+            expect(logs, "Forced login · by Console")
+            expect(logs, "Failed 2FA attempt")
     with start(root) as (port, console, logs), connect(port) as (bot, events):
         expect(events, "Sign in with")
         bot.command("login test-only-123")

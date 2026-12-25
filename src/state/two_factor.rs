@@ -10,6 +10,7 @@ pub struct Setup {
     pub(crate) until: Instant,
 }
 pub struct Challenge {
+    pub actor: Option<String>,
     pub enroll: bool,
     forced: bool,
     pub registered: bool,
@@ -147,6 +148,7 @@ impl State {
         self.factors.pending.insert(
             id,
             Challenge {
+                actor: None,
                 enroll,
                 forced,
                 registered,
@@ -191,11 +193,11 @@ impl State {
             now,
             "Invalid or already used code.".into(),
         );
+        let cooldown = cfg.cooldown_seconds;
+        self.record(super::Event::FactorFailed, Some(name), None, None);
         if locked {
-            format!(
-                "Too many failed 2FA attempts. Try again in {}s.",
-                cfg.cooldown_seconds
-            )
+            self.record(super::Event::FactorLocked, Some(name), None, None);
+            format!("Too many failed 2FA attempts. Try again in {}s.", cooldown)
         } else {
             message
         }
@@ -290,6 +292,7 @@ impl State {
                 "password"
             }
         });
+        let forced_by = pending.and_then(|p| p.actor.clone());
         let password_login = pending.is_some_and(|p| !p.forced && !p.registered);
         let resume = pending.is_some_and(|p| !p.forced && !p.enroll)
             && (!recovery || self.config.two_factor.sessions.allow_recovery_login);
@@ -305,11 +308,21 @@ impl State {
                 .filter(|_| self.config.administration.show_ips);
         }
         self.commit_factor(name, account)?;
+        if let Some(actor) = forced_by {
+            self.record(
+                Event::ForceLogin,
+                Some(name),
+                Some(&actor),
+                self.addresses.get(&id).copied(),
+            );
+        }
         if password_login {
             self.activity.logins += 1;
+            self.personal(super::Event::Login, name, id);
         }
         if recovery {
             self.factors.recovered += 1;
+            self.personal(super::Event::Recovery, name, id);
         }
         if let Some(method) = method {
             self.disconnect(id);
@@ -405,6 +418,7 @@ impl State {
                 let mut account = a.clone();
                 account.factor = Some(f);
                 self.complete(id, name, account, false)?;
+                self.personal(super::Event::Enrolled, name, id);
                 Ok(Reply::Codes(codes, false))
             }
             ["disable" | "regenerate", password, code] if signed => {
@@ -423,6 +437,15 @@ impl State {
                     Reply::Codes(self.issue(account.factor.as_mut().unwrap())?, true)
                 };
                 self.complete(id, name, account, false)?;
+                self.personal(
+                    if args[0] == "disable" {
+                        super::Event::Disabled
+                    } else {
+                        super::Event::Regenerated
+                    },
+                    name,
+                    id,
+                );
                 Ok(reply)
             }
             [code] | ["recover", code] if !signed && !enrolling => {

@@ -167,12 +167,12 @@ static EN: LazyLock<English> = LazyLock::new(|| {
     flatten(&tree, "", &mut messages).unwrap();
     let keys = messages
         .iter()
-        .filter(|(k, _)| !k.starts_with("arguments."))
+        .filter(|(k, _)| !k.starts_with("arguments.") && !k.starts_with("audit.events."))
         .map(|(k, v)| (v.clone(), k.clone()))
         .collect();
     let mut patterns: Vec<_> = messages
         .iter()
-        .filter(|(_, s)| s.contains('{'))
+        .filter(|(key, s)| !key.starts_with("audit.") && s.contains('{'))
         .map(|(k, _)| k.clone())
         .collect();
     patterns.sort_by_key(|k| std::cmp::Reverse(messages[k].len()));
@@ -386,7 +386,7 @@ impl Catalog {
     fn syntax(&self, lang: &str, text: &str) -> String {
         let mut s = text.to_owned();
         for arg in [
-            "password", "confirm", "old", "new", "player", "code", "address", "seconds",
+            "password", "confirm", "old", "new", "player", "code", "address", "seconds", "page",
         ] {
             let key = format!("arguments.{arg}");
             let value = self.get(lang, &key).unwrap_or(arg);
@@ -482,6 +482,9 @@ fn capture<'a>(mut template: &'a str, mut text: &'a str) -> Option<Vec<(&'a str,
 
 pub fn language(player: &Player) -> String {
     normalized(&player.get_locale())
+}
+pub fn translate(lang: &str, key: &str, args: &[(&str, &str)]) -> String {
+    ACTIVE.read().unwrap().render(lang, key, args)
 }
 pub fn line(lang: &str, text: &str) -> String {
     ACTIVE.read().unwrap().line(lang, text)
@@ -600,7 +603,7 @@ mod tests {
             ..Default::default()
         };
         for (key, template) in &EN.messages {
-            if key.starts_with("arguments.") {
+            if key.starts_with("arguments.") || key.starts_with("audit.") {
                 continue;
             }
             assert_eq!(EN.keys[template], *key);

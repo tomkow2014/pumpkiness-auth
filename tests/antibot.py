@@ -58,6 +58,7 @@ duration_seconds = 60
                 reject("Second", "Too many players waiting")
                 reject("Third", "Registration is temporarily closed")
                 expect(staff, "Attack mode started (automatic)")
+                command("audit", "Automatic attack mode started")
                 waiting.command("register test-only-456 test-only-456")
                 expect(events, "Registration is temporarily closed")
                 command("antibot disable", "/pea antibot attack stop")

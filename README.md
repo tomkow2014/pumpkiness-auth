@@ -234,6 +234,9 @@ Console history and external logging tools may retain typed passwords.
 | Command | Permission | Effect |
 | --- | --- | --- |
 | `/pea info <player>` | `pumpkinessauth:command.info` | Show account metadata, state, penalties, reconnect time and names sharing a recorded registration IP. |
+| `/pea history <player> [page]` | `pumpkinessauth:command.history` | View an account’s authentication and security events. |
+| `/pea audit [page]` | `pumpkinessauth:command.audit` | View administrative actions and security events across the server. |
+| `/pea audit <player> [page]` | `pumpkinessauth:command.audit` | Filter the audit by actor or affected account. |
 | `/pea stats` | `pumpkinessauth:command.stats` | Show current accounts, players, reconnect tickets, lockouts and activity since startup. |
 | `/pea unlock <player>` | `pumpkinessauth:command.unlock` | Clear account failures, lockout and retry timer. The player still needs a password. |
 | `/pea unlockip <address>` | `pumpkinessauth:command.unlockip` | Clear only the IPv4 or IPv6 address's failures and lockout. |
@@ -368,6 +371,35 @@ disconnects the player and frees the registration slot. Minecraft data,
 permissions, inventories and balances remain. Anyone claiming that offline
 identity may inherit them. Use `/pea forcechangepassword` for account recovery.
 
+### Audit log
+
+With audit logging enabled, staff with the history permission can click
+**[History]** in `/pea info`. Both commands default to OP level 4 and show
+seven events per page, newest first, with UTC timestamps. Use the exact
+player name. For an all-numeric name, include the page, e.g. `/pea audit 123 1`.
+History follows the name across account deletion and re-registration.
+
+History includes registration, successful and failed authentication, logout,
+session restoration, account deletion and changes to passwords and 2FA.
+The server audit omits routine registrations, sign-ins, restored sessions
+and sign-outs. It includes lockouts, failed attempts, recovery code use,
+staff actions, configuration reloads, manual backups, scheduled restores,
+AuthMe imports and automatic attack mode activation. Forced login with
+2FA records the password bypass separately from the completed sign-in.
+
+Auth stores these events separately in `audit.redb`. Restoring an account
+backup leaves this history intact. Protect the file alongside the account
+database. Auth records event types and names without command text, passwords,
+setup keys or recovery codes. By default it omits IPs. To save addresses
+for authentication events and IP management commands, enable `audit.record_ips`.
+Displaying saved addresses also requires `administration.show_ips`.
+
+Auth keeps up to 10,000 events for 30 days by default. The oldest records
+expire when either limit is reached. Reducing either limit on reload can
+delete history immediately. Disabling logging stops new entries and hides
+history while existing records continue to expire. If the log is unavailable,
+Auth reports the error in the server log and keeps authentication running.
+
 ## Build and install
 
 ```sh
@@ -380,7 +412,7 @@ cargo test --locked --release
 2. For a standalone offline Java server, set `online_mode = false` in the
    existing `[networking.java]` section of `pumpkin.toml`. Keep access private
    during setup. Approve `fs.write.data` when loading the plugin.
-3. Verify `Loaded pumpkinessauth (0.17.0)` and test the login gate before
+3. Verify `Loaded pumpkinessauth (0.18.0)` and test the login gate before
    allowing players in. Have trusted players claim existing names first,
    especially staff. Anyone who connects first can claim an unregistered name.
 
@@ -553,6 +585,12 @@ enabled = true  # Create automatic backups when account or lockout data changes
 interval_hours = 24
 keep = 7  # Number to keep per type (automatic and manual)
 backup_before_migration = true
+
+[audit]
+enabled = true  # Record authentication and administrative events in audit.redb
+retention_days = 30
+max_entries = 10000
+record_ips = false  # Save IP addresses with events. Viewing them also requires administration.show_ips
 
 [two_factor]
 enabled = false  # Enable enrollment and enforcement. Disabling does not delete stored factors.
@@ -744,6 +782,8 @@ server and checks password and session restoration.
 Run `python3 -B tests/migration.py /path/to/0.12.10.wasm` to test upgrading a disposable enrolled account.
 
 Run `python3 -B tests/integration.py` with a sibling PumpkinEss release build to exercise both plugins together.
+
+Run `python3 -B tests/audit.py` to check audit permissions, persistence, filtering and privacy.
 
 Run `python3 -B tests/backups.py` for rotation, restore confirmation, corruption handling and offline recovery.
 

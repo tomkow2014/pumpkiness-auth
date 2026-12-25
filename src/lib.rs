@@ -170,6 +170,7 @@ impl Plugin for PumpkinEssAuth {
                 let mut state = gate.0.lock().unwrap();
                 state.has_expired(Instant::now());
                 state.backup_tick(Instant::now());
+                state.audit_cleanup(false);
             }
         });
         Ok(())

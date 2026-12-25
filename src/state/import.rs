@@ -158,6 +158,7 @@ impl State {
             .map_err(|e| format!("Import failed: {e}"))?;
         self.folded_names.extend(names);
         self.accounts.extend(rows);
+        self.record(super::Event::Import, None, Some(""), None);
         Ok(format!("Imported {count} AuthMe account{suffix}. {backup}"))
     }
 }

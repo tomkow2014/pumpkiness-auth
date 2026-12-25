@@ -1,6 +1,25 @@
 use serde::{Deserialize, Serialize};
 use std::{fs, io, path::Path};
 
+#[derive(Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Audit {
+    pub enabled: bool,
+    pub retention_days: u32,
+    pub max_entries: u32,
+    pub record_ips: bool,
+}
+impl Default for Audit {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            retention_days: 30,
+            max_entries: 10000,
+            record_ips: false,
+        }
+    }
+}
+
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -26,6 +45,7 @@ pub struct Config {
     pub timeouts: Timeouts,
     pub cooldowns: Cooldowns,
     pub backups: Backups,
+    pub audit: Audit,
     pub two_factor: TwoFactor,
 }
 
@@ -214,6 +234,12 @@ fn commented(input: &str) -> String {
             && let Some((key, _)) = line.split_once(" = ")
         {
             let hint = match (section, key) {
+                ("audit", "enabled") => {
+                    "Record authentication and administrative events in audit.redb"
+                }
+                ("audit", "record_ips") => {
+                    "Save IP addresses with events. Viewing them also requires administration.show_ips"
+                }
                 ("", "locale") => "Server language in locales/<locale>.toml",
                 ("", "use_client_locale") => {
                     "Use the player's Minecraft language when available, then the server language"
@@ -607,6 +633,11 @@ impl Config {
             ));
         }
         crate::locale::validate(&config)?;
+        if config.audit.retention_days == 0 || !(1..=100000).contains(&config.audit.max_entries) {
+            return Err(io::Error::other(
+                "audit requires retention_days >= 1 and max_entries between 1 and 100000",
+            ));
+        }
         let mut config = config;
         for (key, value) in crate::locale::colors() {
             config.colors.entry(key).or_insert(value);

@@ -59,7 +59,7 @@ def run(root):
             suggest("forcelogin", "s", ["Sam"])
             suggest("forcelogout", "t", ["Tester"])
             suggest("unlockip", "192", ["192.0.2.42"])
-            for verb in ("info", "forcechangepassword", "forceunregister", "unlock",
+            for verb in ("info", "history", "audit", "forcechangepassword", "forceunregister", "unlock",
                          "reset2fa", "require2fa", "unrequire2fa"):
                 suggest(verb, "s", ["Sam"])
             bot.command("pea info Tester")
