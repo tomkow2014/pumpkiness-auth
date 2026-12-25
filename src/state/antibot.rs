@@ -466,11 +466,12 @@ mod tests {
         let path = dir.join("config.toml");
         let mut state = State::load(dir.clone()).unwrap();
         let now = Instant::now();
-        assert!(
-            fs::read_to_string(&path)
-                .unwrap()
-                .contains("enabled = false  # Enable automatic protection")
-        );
+        let original = fs::read_to_string(&path).unwrap();
+        assert!(!state.config.antibot.enabled);
+        state.antibot("enable", now).unwrap();
+        assert!(Config::load(&path).unwrap().antibot.enabled);
+        state.antibot("disable", now).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
         assert!(state.antibot("attack start 0", now).is_err());
         state.antibot("attack start", now).unwrap();
         assert!(

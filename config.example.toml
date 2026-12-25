@@ -1,0 +1,150 @@
+# PumpkinEssAuth
+# Save your changes in config.toml, then run /pea reload.
+
+locale = "en_US" # Default language for server messages. Files go in locales/.
+use_client_locale = false # Try the player's Minecraft language first.
+
+# Creating an account
+
+[registration]
+enabled = true # Let new players register. Staff can still use /pea forceregister when signups are closed.
+
+[names]
+min_length = 3
+max_length = 16
+block_case_variants = true # If Steve registers, nobody else can register steve.
+
+[password]
+min_length = 10
+max_length = 100
+require_uppercase = false
+require_lowercase = false
+require_digit = false
+require_symbol = false
+block_common_passwords = true
+blocked = [] # Extra passwords to reject, e.g. ["MyServer123"].
+
+# While players sign in
+
+[protection]
+at_spawn = true # Keep players at spawn before login to hide where they logged out.
+empty_inventory = true # Store inventory, armor and offhand items until the player signs in.
+game_mode = "adventure" # Temporary game mode before login. Use "adventure", "survival" or "off".
+invulnerable = true
+vision = "blindness" # Screen effect before login. Use "blindness", "darkness" or "off".
+
+[timeouts]
+# Time to register or sign in before a kick. Set either timer to 0 to turn it off.
+boss_bar = true # Show the time left to register or sign in.
+register_seconds = 120
+login_seconds = 60
+
+[cooldowns]
+# Wait time after a failed registration or login.
+register_seconds = 2
+login_seconds = 5
+
+[failed_logins]
+limit = 3 # Wrong passwords before locking an account. 0 disables this limit.
+ip_limit = 10 # Wrong passwords across all accounts before blocking logins from an IP. 0 disables this limit.
+cooldown_seconds = 60 # Minimum wait before a locked account or IP can try again.
+hashes_per_second = 6 # Max password hashes per second across the server. Use 2 or more, or 0 for no limit.
+
+# After login
+
+[login_effects]
+action_bar = true # Show a welcome above the hotbar.
+particles = true
+sound = true
+
+[sessions]
+# Set both reconnect timers to 0 if your proxy hides player IPs.
+reconnect_seconds = 120 # How long players can rejoin from the same IP without signing in again. 0 disables this.
+allow_operators = false # Let operators skip login when they reconnect.
+
+# Two-factor authentication (2FA)
+
+[two_factor]
+# Turn on both switches to let players set up 2FA.
+enabled = false # Check 2FA codes for players who use 2FA and enforce any 2FA requirements.
+allow_enrollment = false # Let players set up 2FA on their accounts.
+issuer = "PumpkinEssAuth" # The name players see in their authenticator app.
+require_all = false # Require every player to set up 2FA at login.
+require_operators = false # Require operators to set up 2FA even when require_all is off.
+allow_recovery_codes = true
+recovery_code_count = 8
+setup_timeout_seconds = 300
+login_timeout_seconds = 60
+
+[two_factor.failed_attempts]
+limit = 3 # How many wrong codes temporarily block 2FA attempts on this account.
+cooldown_seconds = 60
+
+[two_factor.sessions]
+# Players with 2FA use these settings instead of [sessions].
+reconnect_seconds = 120 # How long players can rejoin without repeating login and 2FA. 0 disables this.
+allow_operators = false # Let operators with 2FA skip login when they reconnect.
+allow_recovery_login = false # Let players skip login on rejoin after using a recovery code.
+
+[two_factor.administration]
+operator_reset_console_only = true # Only the console can reset an operator's 2FA.
+
+# Shared IPs and bot protection
+
+[ip_limits]
+# Players on the same Wi-Fi usually share an IP. Use 0 for no limit.
+registrations = 0 # Accounts per IP. Setting a limit saves the IP at signup.
+registration_window_hours = 0 # How far back to count signups per IP. 0 counts all current accounts with a recorded signup IP.
+logged_in = 0 # Max players signed in at once per IP.
+unauthenticated = 0 # Max players waiting to register or sign in at once per IP.
+
+[connection_limits]
+enabled = false # Temporarily block IPs that connect too often.
+connections_per_ip = 5 # Attempts allowed per IP within the window. The next attempt triggers a block.
+window_seconds = 10
+block_seconds = 60
+
+[antibot]
+enabled = false # Automatically start attack mode when connections spike across the server.
+activation_threshold = 20 # Connection attempts within the window that trigger or extend attack mode.
+window_seconds = 10
+duration_seconds = 120 # How long attack mode lasts after the last spike.
+restrict_registration = true # Block new signups and keep unregistered players from joining during attack mode.
+notify_staff = true # Tell staff when attack mode starts and ends.
+
+[antibot.captcha]
+mode = "off" # When to ask for a code. Use "off", "attack" for attack mode only, or "always" before signup or login.
+timeout_seconds = 45
+attempts = 3 # How many wrong answers trigger a kick.
+
+# Staff and account management
+
+[administration]
+allow_unregister = false # Let players delete their account but keep their Minecraft data.
+show_ips = false # Show IPs to staff and save them at signup and password login.
+ignore_native_ops = false # Skip special rules for operators on 2FA, reconnects and account deletion.
+ignore_security_permissions = false # Ignore all pumpkinessauth:security.* grants, including wildcards.
+
+[backups]
+enabled = true # Automatically back up accounts and lockouts when they change.
+interval_hours = 24
+keep = 7 # How many backups to keep per type (automatic and manual).
+backup_before_migration = true
+
+[audit]
+enabled = true # Keep a history of logins and staff actions.
+retention_days = 30
+max_entries = 10000 # Max events to keep. The oldest go first.
+record_ips = false # Save IPs in the audit log. Staff also need show_ips to see them.
+
+# Other plugins and message colors
+
+[api]
+enabled = true # Let other plugins check login status and follow login events.
+allowed_plugins = ["pumpkiness"] # Exact names of plugins allowed to use the API.
+
+[colors]
+primary = "#AAAAAA"
+highlight = "#D8C092"
+success = "#97C19E"
+error = "#D98B8B"

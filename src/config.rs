@@ -222,6 +222,8 @@ pub enum WaitingMode {
     Off,
 }
 
+const DEFAULT_CONFIG: &str = include_str!("../config.example.toml");
+
 fn commented(input: &str) -> String {
     let mut result = String::new();
     let mut section = "";
@@ -516,6 +518,7 @@ impl Config {
     pub fn load(path: &Path) -> io::Result<Self> {
         let exists = path.try_exists()?;
         let legacy = path.with_extension("yml");
+        let migrate_yaml = !exists && legacy.try_exists()?;
         let config: Self = if exists {
             let input = fs::read_to_string(path)?;
             if input.trim().is_empty() {
@@ -544,11 +547,11 @@ impl Config {
                 }
             }
             table.try_into().map_err(io::Error::other)?
-        } else if legacy.try_exists()? {
+        } else if migrate_yaml {
             serde_yaml_ng::from_slice(&fs::read(&legacy)?)
                 .map_err(|e| io::Error::other(format!("{}: {e}", legacy.display())))?
         } else {
-            Self::default()
+            toml::from_str(DEFAULT_CONFIG).map_err(io::Error::other)?
         };
         if !(1..=config.names.max_length).contains(&config.names.min_length) {
             return Err(io::Error::new(
@@ -643,9 +646,13 @@ impl Config {
             config.colors.entry(key).or_insert(value);
         }
         if !exists {
-            let updated = commented(&toml::to_string_pretty(&config).map_err(io::Error::other)?);
             let tmp = path.with_extension("toml.tmp");
-            fs::write(&tmp, updated)?;
+            if migrate_yaml {
+                let data = toml::to_string_pretty(&config).map_err(io::Error::other)?;
+                fs::write(&tmp, commented(&data))?;
+            } else {
+                fs::write(&tmp, DEFAULT_CONFIG)?;
+            }
             fs::rename(tmp, path)?;
         }
         Ok(config)
@@ -823,6 +830,33 @@ mod tests {
             "# My setup\n[timeouts]\nlogin_seconds = 42  # My deadline\nregister_seconds = 90  # Time to register before a kick (0 = off)\n[cooldowns]\nlogin_seconds = 3  # Wait after a wrong password\n"
         );
         assert_eq!(commented(&updated), updated);
+    }
+
+    #[test]
+    fn first_run_writes_the_complete_default_template() {
+        let dir = std::env::temp_dir().join(format!("pea-template-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let (_, recovered) = Config::startup(&path).unwrap();
+        assert!(!recovered);
+        let generated = fs::read_to_string(&path).unwrap();
+        assert_eq!(generated, DEFAULT_CONFIG);
+        let defaults = Config {
+            colors: crate::locale::colors(),
+            ..Config::default()
+        };
+        assert_eq!(
+            toml::from_str::<toml::Table>(&generated).unwrap(),
+            toml::Table::try_from(&defaults).unwrap()
+        );
+
+        let custom = "# My settings\n[timeouts]\nlogin_seconds = 42\n";
+        fs::write(&path, custom).unwrap();
+        let (config, recovered) = Config::startup(&path).unwrap();
+        assert!(!recovered);
+        assert_eq!(config.timeouts.login_seconds, 42);
+        assert_eq!(fs::read_to_string(&path).unwrap(), custom);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
