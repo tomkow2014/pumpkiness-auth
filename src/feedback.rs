@@ -7,20 +7,45 @@ use pumpkin_plugin_api::{
     text::TextComponent,
 };
 
-// PumpkinEss highlight, success and error accents.
-const GOLD: (u8, u8, u8) = (216, 192, 146);
-const GREEN: (u8, u8, u8) = (151, 193, 158);
-const RED: (u8, u8, u8) = (217, 139, 139);
+use crate::locale;
+const GOLD: &str = "highlight";
+const GREEN: &str = "success";
+const RED: &str = "error";
 
-fn accent(text: &str, (r, g, b): (u8, u8, u8)) -> TextComponent {
+fn rgb_text(text: &str, (r, g, b): (u8, u8, u8)) -> TextComponent {
+    if text.contains('§') {
+        return TextComponent::from_legacy_string(&format!(
+            "§x§{:x}§{:x}§{:x}§{:x}§{:x}§{:x}{text}",
+            r >> 4,
+            r & 15,
+            g >> 4,
+            g & 15,
+            b >> 4,
+            b & 15
+        ));
+    }
     TextComponent::text(text).color_rgb(RgbColor { r, g, b })
 }
-
+pub fn component(text: &str, color: &str) -> TextComponent {
+    rgb_text(text, locale::color(color))
+}
+use component as accent;
 fn gray(text: &str) -> TextComponent {
-    TextComponent::text(text).color_named(NamedColor::Gray)
+    let color = locale::color("primary");
+    if color == (170, 170, 170) && !text.contains('§') {
+        TextComponent::text(text).color_named(NamedColor::Gray)
+    } else {
+        rgb_text(text, color)
+    }
 }
 
 pub fn message(text: &str, error: bool) -> TextComponent {
+    formatted(&locale::line("", text), error)
+}
+pub fn formatted(text: &str, error: bool) -> TextComponent {
+    if text.contains('§') {
+        return component(text, if error { RED } else { "primary" });
+    }
     if !error && matches!(text, "Since startup" | "PumpkinEssAuth") {
         return accent(text, GOLD);
     }
@@ -109,7 +134,13 @@ pub fn message(text: &str, error: bool) -> TextComponent {
 
 pub fn shared_accounts(player: &Player, names: &[String]) {
     for chunk in names.chunks(8) {
-        let mut line = gray("Registration IP shared with: ");
+        let template = locale::render(
+            player,
+            "info.registration_ip_shared_with",
+            &[("value", "{value}")],
+        );
+        let (before, after) = template.split_once("{value}").unwrap_or((&template, ""));
+        let mut line = gray(before);
         for (index, name) in chunk.iter().enumerate() {
             if index > 0 {
                 line = line.add_child(gray(", "));
@@ -117,57 +148,44 @@ pub fn shared_accounts(player: &Player, names: &[String]) {
             line =
                 line.add_child(accent(name, GOLD).click_run_command(&format!("/pea info {name}")));
         }
-        player.send_system_message(line, false);
+        player.send_system_message(line.add_child(gray(after)), false);
     }
 }
 
 impl crate::Gate {
-    pub fn translate(&self, player: &Player, key: &str, default: &str) -> String {
-        let locale = player.get_locale();
-        self.0
-            .lock()
-            .unwrap()
-            .config
-            .translated(&locale, key, default)
-    }
-
     pub fn tell(&self, player: &Player, text: &str, error: bool) {
+        let lang = locale::language(player);
         for line in text.lines() {
-            let key = match line {
-                crate::state::two_factor::VERIFY => "factor_prompt",
-                crate::state::two_factor::ENROLL => "enroll_prompt",
-                "2FA enabled." => "factor_enabled",
-                "2FA disabled." => "factor_disabled",
-                crate::state::LOGIN => "login_prompt",
-                crate::state::REGISTER => "register_prompt",
-                "Registered and signed in." => "registered",
-                "Signed in. Welcome back!" => "signed_in",
-                "Welcome back! Your session was restored." => "restored",
-                "Signed out. Use /login <password>." => "signed_out",
-                "Password changed." => "password_changed",
-                "You must be signed in and have permission to do that." => "no_permission",
-                _ => line,
-            };
-            let translated = self.translate(player, key, line);
-            player.send_system_message(message(&translated, error), false);
+            player.send_system_message(formatted(&locale::line(&lang, line), error), false);
         }
     }
 }
 
 impl LoginEffects {
-    pub fn play(self, gate: &crate::Gate, player: &Player, registered: bool) {
+    pub fn play(self, player: &Player, registered: bool) {
         // Keep effects private and let the client fade them without delaying play.
         if self.action_bar {
-            let greeting = if registered {
-                gate.translate(player, "welcome", "Welcome, ")
-            } else {
-                gate.translate(player, "welcome_back", "Welcome back, ")
-            };
-            player.show_actionbar(
-                gray(&greeting)
-                    .add_child(accent(&player.get_name(), GOLD))
-                    .add_child(gray("!")),
+            let greeting = locale::render(
+                player,
+                if registered {
+                    "welcome"
+                } else {
+                    "welcome_back"
+                },
+                &[("player", "{player}")],
             );
+            let name = player.get_name();
+            let bar = if greeting.contains('§') {
+                gray(&greeting.replace("{player}", &name))
+            } else {
+                let mut parts = greeting.split("{player}");
+                let mut bar = gray(parts.next().unwrap());
+                for part in parts {
+                    bar = bar.add_child(accent(&name, GOLD)).add_child(gray(part));
+                }
+                bar
+            };
+            player.show_actionbar(bar);
         }
         if self.particles {
             let (x, y, z) = player.get_position();
@@ -196,9 +214,10 @@ const WHITE_BAR: u8 = 6;
 const RED_BAR: u8 = 2;
 const WARNING: u64 = 10;
 fn title_color(left: f32) -> (u8, u8, u8) {
+    let red = locale::color(RED);
     let t = ((15.0 - left) / 5.0).clamp(0.0, 1.0);
     let blend = |from: f32, to: u8| (from + (to as f32 - from) * t).round() as u8;
-    (blend(183., RED.0), blend(186., RED.1), blend(190., RED.2))
+    (blend(183., red.0), blend(186., red.1), blend(190., red.2))
 }
 
 impl crate::Gate {
@@ -235,28 +254,26 @@ impl crate::Gate {
         let urgent = seconds <= WARNING;
         let color = if urgent { RED_BAR } else { WHITE_BAR };
         if changed_stage || previous != Some(seconds) || (10.0..15.0).contains(&left) {
-            let (key, default) = if scanning {
-                ("scan_bar", "Scan QR code • {seconds}s")
+            let key = if scanning {
+                "bossbar.scan"
             } else if self.0.lock().unwrap().captchas.contains_key(&entity) {
-                ("captcha_bar", "Verification • {seconds}s")
+                "bossbar.captcha"
             } else if let Some(prompt) = self.0.lock().unwrap().factor_prompt(entity) {
                 if prompt == crate::state::two_factor::ENROLL {
-                    ("enroll_bar", "Set up 2FA • {seconds}s")
+                    "bossbar.enroll"
                 } else {
-                    ("factor_bar", "Two-factor authentication • {seconds}s")
+                    "bossbar.factor"
                 }
             } else if login {
-                ("login_bar", "Sign in • {seconds}s")
+                "bossbar.login"
             } else {
-                ("register_bar", "Register • {seconds}s")
+                "bossbar.register"
             };
-            let title = self
-                .translate(player, key, default)
-                .replace("{seconds}", &seconds.to_string());
+            let title = locale::render(player, key, &[("seconds", &seconds.to_string())]);
             player.send_bossbar_raw(
                 id,
                 if previous.is_none() { 0 } else { 3 },
-                Some(accent(&title, title_color(left))),
+                Some(rgb_text(&title, title_color(left))),
                 health,
                 color,
                 0,
@@ -288,7 +305,8 @@ impl crate::Gate {
                 };
                 if offer && crate::dialogs::supported(player) {
                     player.send_system_message(
-                        accent("[Set up authenticator]", GOLD).click_run_command("/pea dialog"),
+                        accent(&locale::player(player, "[Set up authenticator]"), GOLD)
+                            .click_run_command("/pea dialog"),
                         false,
                     );
                 }
@@ -300,14 +318,15 @@ impl crate::Gate {
                     false,
                 );
                 player.send_system_message(
-                    copy("[Copy setup key]", &key)
+                    copy(&locale::player(player, "[Copy setup key]"), &key)
                         .add_child(gray("  "))
-                        .add_child(copy("[Copy setup link]", &uri)),
+                        .add_child(copy(&locale::player(player, "[Copy setup link]"), &uri)),
                     false,
                 );
                 if crate::dialogs::supported(player) {
                     player.send_system_message(
-                        accent("[Open QR setup]", GOLD).click_run_command("/pea dialog"),
+                        accent(&locale::player(player, "[Open QR setup]"), GOLD)
+                            .click_run_command("/pea dialog"),
                         false,
                     );
                 }
@@ -337,7 +356,13 @@ impl crate::Gate {
                     for code in &codes {
                         player.send_system_message(copy(code, code), false);
                     }
-                    player.send_system_message(copy("[Copy all codes]", &codes.join("\n")), false);
+                    player.send_system_message(
+                        copy(
+                            &locale::player(player, "[Copy all codes]"),
+                            &codes.join("\n"),
+                        ),
+                        false,
+                    );
                 }
             }
         }

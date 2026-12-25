@@ -238,7 +238,7 @@ Console history and external logging tools may retain typed passwords.
 | `/pea unlock <player>` | `pumpkinessauth:command.unlock` | Clear account failures, lockout and retry timer. The player still needs a password. |
 | `/pea unlockip <address>` | `pumpkinessauth:command.unlockip` | Clear only the IPv4 or IPv6 address's failures and lockout. |
 | `/pea forceunregister <player>` | `pumpkinessauth:command.forceunregister` | Request account deletion. Repeat with `confirm` appended within 30 seconds. |
-| `/pea reload` | `pumpkinessauth:command.reload` | Reload config.toml without disconnecting players. |
+| `/pea reload` | `pumpkinessauth:command.reload` | Reload configuration and locales without disconnecting players. |
 | `/pea forceregister <player> <password>` | `pumpkinessauth:command.forceregister` | Create an account without signing it in. Existing accounts are protected. |
 | `/pea forcelogin <player>` | `pumpkinessauth:command.forcelogin` | Sign an online player into a registered account without a password. |
 | `/pea forcelogout <player>` | `pumpkinessauth:command.forcelogout` | Return the player to the login prompt or revoke an offline reconnect session. |
@@ -380,7 +380,7 @@ cargo test --locked --release
 2. For a standalone offline Java server, set `online_mode = false` in the
    existing `[networking.java]` section of `pumpkin.toml`. Keep access private
    during setup. Approve `fs.write.data` when loading the plugin.
-3. Verify `Loaded pumpkinessauth (0.16.0)` and test the login gate before
+3. Verify `Loaded pumpkinessauth (0.17.0)` and test the login gate before
    allowing players in. Have trusted players claim existing names first,
    especially staff. Anyone who connects first can claim an unregistered name.
 
@@ -447,7 +447,7 @@ After successful validation, Auth saves the effective settings in
 Auth uses that copy, logs a warning and flags recovery in `/pea stats`.
 Fix the original file and run `/pea reload`. Check security settings because
 the recovery copy may predate recent edits. If both files are invalid, Auth
-refuses connections. Edit only the main TOML file.
+refuses connections. Edit the main configuration file and leave the recovery copy intact.
 Run `/pea reload` after editing. Invalid or missing files leave the active
 configuration unchanged. Reload keeps signed-in players, current deadlines
 and pending cooldowns. Changes to waiting protections apply the next time
@@ -455,6 +455,15 @@ players enter the login screen. Changing session settings invalidates
 outstanding reconnect tickets. Omitted settings use these defaults.
 
 ```toml
+locale = "en_US"
+use_client_locale = false
+
+[colors]
+primary = "#AAAAAA"
+highlight = "#D8C092"
+success = "#97C19E"
+error = "#D98B8B"
+
 [administration]
 ignore_native_ops = false  # Ignore server OP status for 2FA requirements, 2FA resets, reconnects and account deletion
 ignore_security_permissions = false  # Ignore all pumpkinessauth:security.* grants, including those from *
@@ -632,42 +641,51 @@ The countdown uses a neutral white bar with a muted gray title. The title
 fades toward red over the last 15 to 10 seconds, then the bar turns red for
 the final 10 seconds. Progress updates every five ticks.
 Set `timeouts.boss_bar = false` to hide the countdown. A zero timeout also
-hides it. The bar clears on successful authentication. Edit or add the
-following tables in `config.toml`, then run `/pea reload`. English is built in.
-The plugin checks the client locale, then its language, then `[messages]`.
-Use lowercase locale names with underscores. The example shows the available
-named overrides and a single regional customization.
+hides it. The bar clears on successful authentication.
+
+### Localization
+
+Auth ships only [US English](locales/en_US.toml). The first start creates
+`plugins/data/pumpkinessauth/locales/en_US.toml`. Edit this file to customize
+English, or copy it to another name such as `fr_FR.toml` and set
+`locale = "fr_FR"` at the top of `config.toml`. Run `/pea reload` to apply changes.
+
+By default everyone sees the server language. Set `use_client_locale = true`
+to try the player's Minecraft locale first. For example, a Canadian French
+client tries `fr_CA.toml`, then `fr.toml`, then the server language and
+finally built-in English for each missing key. Client files can contain just
+the messages you want to override. Console commands and early connection
+refusals use the server language. Technical logs stay in English.
+
+For example, edit these entries in the corresponding sections of a locale file.
 
 ```toml
-[messages]
-login_prompt = "Sign in with /login <password>."
-register_prompt = "Register with /register <password> <confirm>. Use a unique password."
-registered = "Registered and signed in."
-signed_in = "Signed in. Welcome back!"
-signed_out = "Signed out. Use /login <password>."
-restored = "Welcome back! Your session was restored."
-password_changed = "Password changed."
-no_permission = "You must be signed in and have permission to do that."
-timeout = "Authentication timed out. Please reconnect."
-factor_bar = "Two-factor authentication • {seconds}s"
-enroll_bar = "Set up 2FA • {seconds}s"
-scan_bar = "Scan QR code • {seconds}s"
-factor_prompt = "Enter your authenticator code with /2fa <code>."
-enroll_prompt = "2FA required. Use /pea 2fa enable <password> to set up your authenticator."
-factor_enabled = "2FA enabled."
-factor_disabled = "2FA disabled."
-login_bar = "Sign in • {seconds}s"
-register_bar = "Register • {seconds}s"
-welcome = "Welcome, "
-welcome_back = "Welcome back, "
+[login]
+welcome = "Hello, <highlight>{player}<reset>!"
 
-[languages.en_gb]
-register_prompt = "Create your account with /register <password> <confirm>."
+[bossbar]
+login = "Sign in within {seconds}s"
+
+[dialogs.registration]
+submit = "Create account"
 ```
 
-Greeting prefixes are followed by the player name and an exclamation mark.
-Other fixed player chat lines can be overridden by quoting their exact English
-text as a key. The console uses English.
+Keep the named placeholders in each message. You can reorder them. Keep
+command names unchanged and edit `[arguments]` for translated usage hints.
+The tags `<primary>`, `<highlight>`, `<success>` and `<error>` use the
+configuration palette. Use `<reset>` to reset formatting. Minecraft `&`
+codes and `&#RRGGBB` colors also work.
+
+Auth backs up the server locale to `.toml.bak` before adding missing keys.
+Invalid TOML or mismatched placeholders in a loaded locale cancel the reload
+and keep the active settings. At startup a locale loading error falls back
+to built-in English.
+
+On upgrade, Auth backs up `config.toml` to `config.toml.bak` before moving
+compatible `[messages]` and `[languages]` overrides into new locale files.
+Existing language overrides enable client selection unless explicitly configured.
+If locale files already exist or an override cannot be moved safely, the old
+tables remain in place and take precedence.
 
 ## Before authentication
 

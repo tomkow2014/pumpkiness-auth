@@ -315,7 +315,7 @@ impl Gate {
         self.update_bar(player, std::time::Instant::now());
         let effects = self.0.lock().unwrap().config.login_effects;
         self.0.lock().unwrap().ready(player.as_entity().get_id());
-        effects.play(self, player, registered);
+        effects.play(player, registered);
         true
     }
 }

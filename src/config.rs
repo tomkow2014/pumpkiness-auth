@@ -4,9 +4,14 @@ use std::{fs, io, path::Path};
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    pub locale: crate::locale::Name,
+    pub use_client_locale: bool,
+    pub colors: crate::locale::Colors,
     pub administration: Administration,
     pub api: crate::state::api::Config,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub messages: std::collections::BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub languages: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
     pub registration: Registration,
     pub ip_limits: IpLimits,
@@ -57,7 +62,12 @@ impl Config {
             Self::load(path)
         };
         match result {
-            Ok(cfg) => {
+            Ok(mut cfg) => {
+                match crate::locale::migrate(path, &cfg) {
+                    Ok(true) => cfg = Self::load(path)?,
+                    Err(e) => crate::log_warning(&format!("Keeping legacy message overrides: {e}")),
+                    Ok(false) => {}
+                }
                 cfg.checkpoint(path)?;
                 Ok((cfg, false))
             }
@@ -82,20 +92,6 @@ impl Config {
         }
         fs::write(&tmp, data)?;
         fs::rename(tmp, good)
-    }
-
-    pub fn translated(&self, locale: &str, key: &str, fallback: &str) -> String {
-        let locale = locale.to_ascii_lowercase().replace('-', "_");
-        let language = locale.split('_').next().unwrap_or_default();
-        [
-            self.languages.get(&locale),
-            self.languages.get(language),
-            Some(&self.messages),
-        ]
-        .into_iter()
-        .flatten()
-        .find_map(|map| map.get(key))
-        .map_or_else(|| fallback.into(), Clone::clone)
     }
 }
 
@@ -218,6 +214,10 @@ fn commented(input: &str) -> String {
             && let Some((key, _)) = line.split_once(" = ")
         {
             let hint = match (section, key) {
+                ("", "locale") => "Server language in locales/<locale>.toml",
+                ("", "use_client_locale") => {
+                    "Use the player's Minecraft language when available, then the server language"
+                }
                 ("api", "allowed_plugins") => {
                     "Exact plugin names allowed to read authentication status and events"
                 }
@@ -605,6 +605,11 @@ impl Config {
                 io::ErrorKind::InvalidData,
                 "password requires 1 <= min_length <= max_length <= 100 and room for all required character types",
             ));
+        }
+        crate::locale::validate(&config)?;
+        let mut config = config;
+        for (key, value) in crate::locale::colors() {
+            config.colors.entry(key).or_insert(value);
         }
         if !exists {
             let updated = commented(&toml::to_string_pretty(&config).map_err(io::Error::other)?);

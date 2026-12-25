@@ -7,7 +7,6 @@ use pumpkin_plugin_api::{
     },
     commands::{CommandHandler, CommandSuggestionHandler},
     permission::{Permission, PermissionDefault, PermissionLevel},
-    text::TextComponent,
     uuid,
 };
 use std::time::Instant;
@@ -548,8 +547,9 @@ impl CommandHandler for Handler {
         server: Server,
         args: ConsumedArgs,
     ) -> Result<i32, CommandError> {
+        let notice = |s: &str| crate::feedback::message(s, false);
         if sender.is_console() && self.verb == "version" {
-            sender.send_system_message(TextComponent::text(VERSION));
+            sender.send_system_message(notice(VERSION));
             return Ok(1);
         }
         if sender.is_console() && self.verb == "import" {
@@ -565,17 +565,17 @@ impl CommandHandler for Handler {
                 .import_authme(&input, Instant::now());
             return match result {
                 Ok(msg) => {
-                    sender.send_system_message(TextComponent::text(&msg));
+                    sender.send_system_message(notice(&msg));
                     Ok(1)
                 }
                 Err(msg) => {
-                    sender.send_error(TextComponent::text(&msg));
+                    sender.send_error(crate::feedback::message(&msg, true));
                     Ok(0)
                 }
             };
         }
         if sender.is_console() && self.verb == "help" {
-            sender.send_system_message(TextComponent::text(
+            sender.send_system_message(notice(
                 "/pea import authme <file.csv> [confirm] — Import password accounts",
             ));
             for (_, line) in help_lines() {
@@ -587,19 +587,17 @@ impl CommandHandler for Handler {
             let result = self.gate.0.lock().unwrap().reload();
             return match result {
                 Ok(()) => {
-                    sender.send_system_message(TextComponent::text(RELOADED));
+                    sender.send_system_message(notice(RELOADED));
                     Ok(1)
                 }
                 Err(e) => {
-                    sender.send_error(TextComponent::text(&format!(
-                        "Could not reload config.toml. {e}"
-                    )));
+                    sender.send_error(notice(&format!("Could not reload config.toml. {e}")));
                     Ok(0)
                 }
             };
         }
         if !sender.is_console() || !privileged(self.verb) {
-            sender.send_system_message(TextComponent::text("Use this command directly in game."));
+            sender.send_system_message(notice("Use this command directly in game."));
             return Ok(0);
         }
         let input = self

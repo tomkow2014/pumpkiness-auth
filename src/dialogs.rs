@@ -1,7 +1,7 @@
 // Java 26.4 (protocol 778). Pumpkin's structured dialog serializer is unfinished.
 // Encode network NBT directly so secrets never enter a console command.
 use crate::{
-    Gate, factor,
+    Gate, factor, locale,
     state::{
         self,
         two_factor::{ENROLL, Reply, VERIFY},
@@ -33,24 +33,27 @@ pub fn supported(player: &Player) -> bool {
 
 fn button(label: &str, action: Value) -> Value {
     let color = match label {
-        "Change password" | "Verify" | "Register" | "Sign in" | "Start setup" => "#97C19E",
-        "Cancel setup" => "#D98B8B",
-        _ => "#D8C092",
+        "Change password" | "Verify" | "Register" | "Sign in" | "Start setup" => {
+            locale::hex("success")
+        }
+        "Cancel setup" => locale::hex("error"),
+        _ => locale::hex("highlight"),
     };
     json!({"label":{"text":label,"color":color},"width":145,"action":action})
 }
 
 fn screen(title: &str, body: &str, actions: Vec<Value>) -> Value {
-    json!({"type":"minecraft:multi_action", "title":{"text":title,"color":"#D8C092"},
-        "body":{"type":"minecraft:plain_message","contents":{"text":body,"color":"#AAAAAA"},"width":300},
+    json!({"type":"minecraft:multi_action", "title":{"text":title,"color":locale::hex("highlight")},
+        "body":{"type":"minecraft:plain_message","contents":{"text":body,"color":locale::hex("primary")},"width":300},
         "columns":actions.len().min(2),"actions":actions,"exit_action":{"label":"Close"},
         "pause":false,"can_close_with_escape":true})
 }
 
-fn send(player: &Player, screen: Value) -> bool {
+fn send(player: &Player, mut screen: Value) -> bool {
     let Some(java) = player.as_java() else {
         return false;
     };
+    localize_screen(&mut screen, &locale::language(player));
     let Ok(bytes) = fastnbt::to_bytes_with_opts(&screen, fastnbt::SerOpts::network_nbt()) else {
         return false;
     };
@@ -459,8 +462,11 @@ impl Gate {
         java.send_raw_packet(111, &slot);
         self.render_bar(player, now, true);
         player.send_system_message(
-            crate::feedback::message(
-                "Scan the map. Setup reopens automatically, or use /pea dialog now.",
+            crate::feedback::formatted(
+                &locale::player(
+                    player,
+                    "Scan the map. Setup reopens automatically, or use /pea dialog now.",
+                ),
                 false,
             )
             .click_run_command("/pea dialog"),
@@ -530,4 +536,116 @@ fn only_bounded_text_fields_are_valid() {
     assert!(fields(b"\x0a\x08\x00\x05value\x00\x031 3\x00").is_none());
     assert!(fields(&[10; 1025]).is_none());
     assert!(fields(b"\x0a\x08\x00\x05value\x00\x011\x08\x00\x05value\x00\x012\x00").is_none());
+}
+
+// Only edit visible text components. Action IDs, clipboard data and input
+// keys are protocol fields and must never be looked up in a translation.
+fn localize_screen(screen: &mut Value, lang: &str) {
+    fn label(field: &mut Value, lang: &str) {
+        if let Some(text) = field.as_str() {
+            let result = locale::line(lang, text);
+            *field = if result.contains('§') {
+                styled_label(&result, None)
+            } else {
+                Value::String(result)
+            };
+        } else if let Some(text) = field["text"].as_str() {
+            let result = if let Some((prompt, codes)) = text.split_once("\n\n") {
+                format!("{}\n\n{codes}", locale::line(lang, prompt))
+            } else {
+                locale::line(lang, text)
+            };
+            *field = styled_label(&result, field["color"].as_str());
+        }
+    }
+    label(&mut screen["title"], lang);
+    label(&mut screen["body"]["contents"], lang);
+    label(&mut screen["exit_action"]["label"], lang);
+    for key in ["inputs", "actions"] {
+        if let Some(items) = screen.get_mut(key).and_then(Value::as_array_mut) {
+            for item in items {
+                label(&mut item["label"], lang);
+            }
+        }
+    }
+}
+
+// Native dialogs need structured JSON text, including for legacy colors.
+fn styled_label(s: &str, base: Option<&str>) -> Value {
+    let mut root = json!({"text":""});
+    if let Some(color) = base {
+        root["color"] = json!(color);
+    }
+    if !s.contains('§') {
+        root["text"] = json!(s);
+        return root;
+    }
+    let mut parts = Vec::new();
+    let mut attrs = json!({});
+    let mut rest = s;
+    while let Some((prefix, tail)) = rest.split_once('§') {
+        if !prefix.is_empty() {
+            attrs["text"] = json!(prefix);
+            parts.push(attrs.clone());
+        }
+        let Some(code) = tail.chars().next() else {
+            rest = "";
+            break;
+        };
+        rest = &tail[code.len_utf8()..];
+        if code == 'x' {
+            let mut hex = String::from("#");
+            for _ in 0..6 {
+                if let Some(d) = rest
+                    .strip_prefix('§')
+                    .and_then(|v| v.chars().next())
+                    .filter(char::is_ascii_hexdigit)
+                {
+                    hex.push(d);
+                    rest = &rest[3..];
+                }
+            }
+            if hex.len() == 7 {
+                attrs = json!({"color":hex});
+            }
+        } else if let Some(i) = code.to_digit(16) {
+            let color = [
+                "black",
+                "dark_blue",
+                "dark_green",
+                "dark_aqua",
+                "dark_red",
+                "dark_purple",
+                "gold",
+                "gray",
+                "dark_gray",
+                "blue",
+                "green",
+                "aqua",
+                "red",
+                "light_purple",
+                "yellow",
+                "white",
+            ][i as usize];
+            attrs = json!({"color":color});
+        } else if code == 'r' {
+            attrs = json!({});
+        } else if let Some(i) = "klmno".find(code) {
+            attrs[[
+                "obfuscated",
+                "bold",
+                "strikethrough",
+                "underlined",
+                "italic",
+            ][i]] = json!(true);
+        }
+    }
+    if !rest.is_empty() {
+        attrs["text"] = json!(rest);
+        parts.push(attrs);
+    }
+    if !parts.is_empty() {
+        root["extra"] = json!(parts);
+    }
+    root
 }

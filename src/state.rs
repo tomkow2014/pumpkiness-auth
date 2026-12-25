@@ -103,6 +103,7 @@ pub struct State {
 impl State {
     pub fn load(directory: PathBuf) -> io::Result<Self> {
         let (config, recovered) = Config::startup(&directory.join("config.toml"))?;
+        crate::locale::Catalog::startup(&directory, &config);
         let path = directory.join("auth.redb");
         let (store, accounts) =
             storage::Store::load(&directory, &config.backups).map_err(io::Error::other)?;
@@ -143,7 +144,9 @@ impl State {
         // Missing settings during a manual reload should not reset a live server.
         fs::metadata(&path)?;
         let config = Config::load(&path)?;
+        let locales = crate::locale::Catalog::load(path.parent().unwrap(), &config)?;
         config.checkpoint(&path)?;
+        locales.activate();
         self.recovered = false;
         self.import_preview = None;
         let policy_changed = config.two_factor != self.config.two_factor

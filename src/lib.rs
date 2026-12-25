@@ -4,6 +4,7 @@ mod dialogs;
 mod factor;
 mod feedback;
 mod limits;
+mod locale;
 
 mod protection;
 mod security;
@@ -208,7 +209,7 @@ impl EventHandler<AsyncPlayerPreLoginEvent> for Gate {
         );
         if let Err(message) = result {
             event.cancelled = true;
-            event.kick_message = TextComponent::text(message);
+            event.kick_message = feedback::component(&locale::line("", message), "error");
             let _ = handle.set(event);
         }
     }
@@ -676,15 +677,11 @@ impl Gate {
                 continue;
             }
             let timeout = if self.0.lock().unwrap().captchas.contains_key(&id) {
-                self.translate(&player, "captcha_timeout", state::captcha::TIMEOUT)
+                state::captcha::TIMEOUT
             } else {
-                self.translate(
-                    &player,
-                    "timeout",
-                    "Authentication timed out. Please reconnect.",
-                )
+                "Authentication timed out. Please reconnect."
             };
-            kick(&player, &timeout).await;
+            kick(&player, timeout).await;
         }
     }
 
@@ -745,12 +742,15 @@ impl EventHandler<BlockBreakEvent> for Gate {
 
 async fn kick(player: &Player, message: &str) {
     if let Some(java) = player.as_java() {
-        java.kick(JavaKickOptions::new(TextComponent::text(message)))
-            .await;
+        java.kick(JavaKickOptions::new(feedback::component(
+            &locale::player(player, message),
+            "error",
+        )))
+        .await;
     } else if let Some(bedrock) = player.as_bedrock() {
         bedrock
             .kick(BedrockKickOptions {
-                message: message.into(),
+                message: locale::player(player, message),
                 ..Default::default()
             })
             .await;
