@@ -672,15 +672,21 @@ impl Gate {
         }
         for player in server.get_all_players() {
             let id = player.as_entity().get_id();
-            self.refresh_map(&player, now);
-            self.update_bar(&player, now);
-            if !self.0.lock().unwrap().expired(id, now) {
+            if !self.0.lock().unwrap().needs_timer(id) {
                 continue;
             }
-            let timeout = if self.0.lock().unwrap().captchas.contains_key(&id) {
-                state::captcha::TIMEOUT
-            } else {
-                "Authentication timed out. Please reconnect."
+            self.refresh_map(&player, id, now);
+            self.render_entity_bar(&player, id, now, false);
+            let timeout = {
+                let state = self.0.lock().unwrap();
+                if !state.expired(id, now) {
+                    continue;
+                }
+                if state.captchas.contains_key(&id) {
+                    state::captcha::TIMEOUT
+                } else {
+                    "Authentication timed out. Please reconnect."
+                }
             };
             kick(&player, timeout).await;
         }

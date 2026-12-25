@@ -226,20 +226,42 @@ impl crate::Gate {
     }
 
     pub fn render_bar(&self, player: &Player, now: std::time::Instant, changed_stage: bool) {
-        let entity = player.as_entity().get_id();
+        self.render_entity_bar(player, player.as_entity().get_id(), now, changed_stage);
+    }
+
+    pub fn render_entity_bar(
+        &self,
+        player: &Player,
+        entity: u32,
+        now: std::time::Instant,
+        changed_stage: bool,
+    ) {
         let update = {
             let mut state = self.0.lock().unwrap();
             if let Some((login, left, health)) = state.countdown(entity, now) {
                 let seconds = left.as_secs_f64().ceil() as u64;
                 let previous = state.bars.insert(entity, seconds);
-                Some((
-                    previous,
-                    login,
-                    left.as_secs_f32(),
-                    seconds,
-                    health,
-                    state.visuals.maps.contains_key(&entity),
-                ))
+                let left = left.as_secs_f32();
+                let title =
+                    (changed_stage || previous != Some(seconds) || (10.0..15.0).contains(&left))
+                        .then(|| {
+                            if state.visuals.maps.contains_key(&entity) {
+                                "bossbar.scan"
+                            } else if state.captchas.contains_key(&entity) {
+                                "bossbar.captcha"
+                            } else if let Some(prompt) = state.factor_prompt(entity) {
+                                if prompt == crate::state::two_factor::ENROLL {
+                                    "bossbar.enroll"
+                                } else {
+                                    "bossbar.factor"
+                                }
+                            } else if login {
+                                "bossbar.login"
+                            } else {
+                                "bossbar.register"
+                            }
+                        });
+                Some((previous, left, seconds, health, title))
             } else if state.bars.remove(&entity).is_some() {
                 None
             } else {
@@ -247,28 +269,13 @@ impl crate::Gate {
             }
         };
         let id = pumpkin_plugin_api::uuid::parse("8b622a5f-ce30-4b51-9db3-bd63bea4a681").unwrap();
-        let Some((previous, login, left, seconds, health, scanning)) = update else {
+        let Some((previous, left, seconds, health, title)) = update else {
             player.send_bossbar_raw(id, 1, None, 0., WHITE_BAR, 0, 0);
             return;
         };
         let urgent = seconds <= WARNING;
         let color = if urgent { RED_BAR } else { WHITE_BAR };
-        if changed_stage || previous != Some(seconds) || (10.0..15.0).contains(&left) {
-            let key = if scanning {
-                "bossbar.scan"
-            } else if self.0.lock().unwrap().captchas.contains_key(&entity) {
-                "bossbar.captcha"
-            } else if let Some(prompt) = self.0.lock().unwrap().factor_prompt(entity) {
-                if prompt == crate::state::two_factor::ENROLL {
-                    "bossbar.enroll"
-                } else {
-                    "bossbar.factor"
-                }
-            } else if login {
-                "bossbar.login"
-            } else {
-                "bossbar.register"
-            };
+        if let Some(key) = title {
             let title = locale::render(player, key, &[("seconds", &seconds.to_string())]);
             player.send_bossbar_raw(
                 id,
@@ -281,7 +288,7 @@ impl crate::Gate {
             );
         }
         if let Some(old) = previous {
-            if (old <= WARNING) != urgent {
+            if old == u64::MAX || (old <= WARNING) != urgent {
                 player.send_bossbar_raw(id, 4, None, health, color, 0, 0);
             }
             player.send_bossbar_raw(id, 2, None, health, color, 0, 0);

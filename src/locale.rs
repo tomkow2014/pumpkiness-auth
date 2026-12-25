@@ -481,6 +481,9 @@ fn capture<'a>(mut template: &'a str, mut text: &'a str) -> Option<Vec<(&'a str,
 }
 
 pub fn language(player: &Player) -> String {
+    if ACTIVE.read().unwrap().clients.is_empty() {
+        return String::new();
+    }
     normalized(&player.get_locale())
 }
 pub fn translate(lang: &str, key: &str, args: &[(&str, &str)]) -> String {
@@ -500,7 +503,7 @@ pub fn hex(name: &str) -> String {
     ACTIVE.read().unwrap().colors[name].clone()
 }
 pub fn color(name: &str) -> (u8, u8, u8) {
-    let c = rgb(&hex(name)).unwrap();
+    let c = rgb(&ACTIVE.read().unwrap().colors[name]).unwrap();
     (c.r, c.g, c.b)
 }
 

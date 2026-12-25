@@ -3,6 +3,7 @@ from pathlib import Path
 import re
 import shutil
 import tempfile
+from uuid import UUID
 
 import disconnect
 from disconnect import PROJECT, connect, expect, mc, start
@@ -11,6 +12,12 @@ from security import disconnected
 
 class Client(disconnect.Client):
     def play(self, kind, data, events):
+        if data.startswith(UUID("8b622a5f-ce30-4b51-9db3-bd63bea4a681").bytes):
+            if data[16] == 0:
+                self.bar_color = data[-3]
+            elif data[16] == 4:
+                self.bar_color = data[-2]
+                events.put(("bar color", self.bar_color))
         if kind == 144:
             self.form = data
             events.put("captcha form" if b"/captcha" in data else "password form")
@@ -30,7 +37,7 @@ def run(root):
     directory.mkdir(parents=True)
     shutil.copy(PROJECT / "target/wasm32-wasip3/release/pumpkin_ess_auth.wasm", root / "plugins")
     config = directory / "config.toml"
-    config.write_text('[antibot.captcha]\nmode="attack"\n')
+    config.write_text('[antibot.captcha]\nmode="attack"\ntimeout_seconds=10\n')
     with start(root) as (port, console, logs):
         def admin(command, result):
             console("pea " + command)
@@ -64,8 +71,10 @@ def run(root):
             expect(events, "Usage: /pea captcha")
             admin("antibot", "CAPTCHAs pending: 1")
             admin("antibot attack stop", "Attack mode stopped")
+            assert bot.bar_color == 2  # short CAPTCHA starts red
             config.write_text('[antibot.captcha]\nmode="off"\n')
             admin("reload", "configuration reloaded")
+            expect(events, ("bar color", 6))  # normal login returns to white
             bot.command("login test-only-123")
             expect(events, "Signed in. Welcome back!")
         config.write_text('[antibot.captcha]\nmode="always"\ntimeout_seconds=3\n')

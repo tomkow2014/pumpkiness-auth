@@ -394,7 +394,9 @@ setup keys or recovery codes. By default it omits IPs. To save addresses
 for authentication events and IP management commands, enable `audit.record_ips`.
 Displaying saved addresses also requires `administration.show_ips`.
 
-Auth keeps up to 10,000 events for 30 days by default. The oldest records
+Auth keeps up to 10,000 events for 30 days by default. It caches retained
+events in memory for faster queries, so increasing `max_entries` also
+increases potential memory use and startup time. The oldest records
 expire when either limit is reached. Reducing either limit on reload can
 delete history immediately. Disabling logging stops new entries and hides
 history while existing records continue to expire. If the log is unavailable,
@@ -412,7 +414,7 @@ cargo test --locked --release
 2. For a standalone offline Java server, set `online_mode = false` in the
    existing `[networking.java]` section of `pumpkin.toml`. Keep access private
    during setup. Approve `fs.write.data` when loading the plugin.
-3. Verify `Loaded pumpkinessauth (0.18.0)` and test the login gate before
+3. Verify `Loaded pumpkinessauth (0.18.1)` and test the login gate before
    allowing players in. Have trusted players claim existing names first,
    especially staff. Anyone who connects first can claim an unregistered name.
 
@@ -782,6 +784,8 @@ server and checks password and session restoration.
 Run `python3 -B tests/migration.py /path/to/0.12.10.wasm` to test upgrading a disposable enrolled account.
 
 Run `python3 -B tests/integration.py` with a sibling PumpkinEss release build to exercise both plugins together.
+
+Run `cargo test --release audit_query_benchmark -- --ignored --nocapture` for a native benchmark of 10,000 synthetic audit events.
 
 Run `python3 -B tests/audit.py` to check audit permissions, persistence, filtering and privacy.
 

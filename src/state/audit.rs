@@ -1,8 +1,8 @@
 use super::State;
 use crate::config::Audit;
-use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
+use redb::{Database, ReadableTable, ReadableTableMetadata, TableDefinition};
 use serde::{Deserialize, Serialize};
-use std::{net::IpAddr, path::Path};
+use std::{collections::VecDeque, net::IpAddr, path::Path};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const EVENTS: TableDefinition<u64, &[u8]> = TableDefinition::new("events-v1");
@@ -69,6 +69,9 @@ struct Entry {
 
 pub struct Log {
     db: Database,
+    // Only this Log writes the table. Mirror committed rows in insertion order
+    // so paging never has to decode the entire database under the auth lock.
+    rows: VecDeque<(u64, Entry)>,
     next_cleanup: i64,
 }
 
@@ -86,12 +89,37 @@ impl Log {
             let mut builder = Database::builder();
             builder.set_cache_size(1 << 20);
             let db = builder.create(path)?;
-            let mut log = Self {
+            let mut rows = VecDeque::new();
+            let tx = db.begin_write()?;
+            {
+                let mut table = tx.open_table(EVENTS)?;
+                let excess = table.len()?.saturating_sub(u64::from(cfg.max_entries));
+                let cutoff = now() - i64::from(cfg.retention_days) * 86400;
+                let mut expired = Vec::new();
+                for (index, item) in table.iter()?.enumerate() {
+                    let (key, value) = item?;
+                    let id = key.value();
+                    if (index as u64) < excess {
+                        expired.push(id);
+                        continue;
+                    }
+                    let row: Entry = serde_json::from_slice(value.value())?;
+                    if row.time < cutoff {
+                        expired.push(id)
+                    } else {
+                        rows.push_back((id, row))
+                    }
+                }
+                for id in expired {
+                    table.remove(id)?;
+                }
+            }
+            tx.commit()?;
+            Ok(Self {
+                rows,
                 db,
-                next_cleanup: 0,
-            };
-            log.write(None, cfg, now())?;
-            Ok(log)
+                next_cleanup: now() + 3600,
+            })
         })();
         result
             .map_err(|e| crate::log_error(&format!("Cannot open audit log: {e}")))
@@ -99,41 +127,67 @@ impl Log {
     }
 
     fn write(&mut self, entry: Option<Entry>, cfg: &Audit, time: i64) -> Result<()> {
+        let cutoff = time - i64::from(cfg.retention_days) * 86400;
+        let excess = (self.rows.len() + usize::from(entry.is_some()))
+            .saturating_sub(cfg.max_entries as usize);
+        let remove = self
+            .rows
+            .iter()
+            .take_while(|(_, row)| row.time < cutoff)
+            .count()
+            .max(excess);
+        // Full maintenance also covers out-of-order timestamps after a clock correction.
+        let cleanup = entry.is_none();
+        let stale = cleanup
+            && self
+                .rows
+                .iter()
+                .skip(remove)
+                .any(|(_, row)| row.time < cutoff);
+        if remove == 0 && !stale && cleanup {
+            self.next_cleanup = time + 3600;
+            return Ok(());
+        }
+        let id = self.rows.back().map_or(1, |(key, _)| key.saturating_add(1));
         let tx = self.db.begin_write()?;
         {
             let mut table = tx.open_table(EVENTS)?;
-            if let Some(row) = entry {
-                let id = table.last()?.map_or(1, |(id, _)| id.value() + 1);
-                table.insert(id, serde_json::to_vec(&row)?.as_slice())?;
+            for (key, _) in self.rows.iter().take(remove) {
+                table.remove(*key)?;
             }
-            let cutoff = time - i64::from(cfg.retention_days) * 86400;
-            loop {
-                let Some((key, value)) = table.first()? else {
-                    break;
-                };
-                if table.len()? <= u64::from(cfg.max_entries)
-                    && serde_json::from_slice::<Entry>(value.value())?.time >= cutoff
-                {
-                    break;
+            if stale {
+                for (key, row) in self.rows.iter().skip(remove) {
+                    if row.time < cutoff {
+                        table.remove(*key)?;
+                    }
                 }
-                let id = key.value();
-                drop((key, value));
-                table.remove(id)?;
+            }
+            if let Some(row) = &entry
+                && table
+                    .insert(id, serde_json::to_vec(row)?.as_slice())?
+                    .is_some()
+            {
+                return Err("Duplicate audit ID".into());
             }
         }
         tx.commit()?;
-        self.next_cleanup = time + 3600;
+        self.rows.drain(..remove);
+        if stale {
+            self.rows.retain(|(_, row)| row.time >= cutoff);
+        }
+        if let Some(row) = entry {
+            self.rows.push_back((id, row));
+        }
+        if cleanup {
+            self.next_cleanup = time + 3600;
+        }
         Ok(())
     }
 
     fn read(&self, query: &Query, show_ips: bool, lang: &str, cutoff: i64) -> Result<String> {
-        let tx = self.db.begin_read()?;
-        let table = tx.open_table(EVENTS)?;
-        let mut rows = Vec::new();
+        let mut rows = Vec::with_capacity(PAGE);
         let mut count = 0;
-        for item in table.iter()?.rev() {
-            let (_, data) = item?;
-            let row: Entry = serde_json::from_slice(data.value())?;
+        for (_, row) in self.rows.iter().rev() {
             if row.time < cutoff {
                 continue;
             }
@@ -189,15 +243,15 @@ impl Log {
                 .to_string();
             let mut details = label;
             if query.global
-                && let Some(name) = row.target
+                && let Some(name) = &row.target
             {
                 details = format!("{name} · {details}")
             }
-            if let Some(actor) = row.actor {
+            if let Some(actor) = &row.actor {
                 let actor = if actor.is_empty() {
                     render("audit.console", &[])
                 } else {
-                    actor
+                    actor.clone()
                 };
                 details = render("audit.by", &[("event", &details), ("actor", &actor)]);
             }
@@ -323,6 +377,52 @@ mod tests {
     }
 
     #[test]
+    fn pruning_survives_restart_and_clock_corrections() {
+        let dir = std::env::temp_dir().join(format!("audit-retention-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut cfg = Audit {
+            max_entries: 3,
+            retention_days: 30,
+            ..Audit::default()
+        };
+        let mut log = Log::open(&dir, &cfg).unwrap();
+        let time = now();
+        for (name, age) in [("First", 0), ("Second", 0), ("Older", 2), ("Last", 0)] {
+            let row = Entry {
+                time: time - age * 86400,
+                event: Event::Login,
+                target: Some(name.into()),
+                actor: None,
+                ip: None,
+            };
+            log.write(Some(row), &cfg, time).unwrap();
+        }
+        assert_eq!(log.rows.len(), 3);
+        assert_eq!(
+            log.rows.front().unwrap().1.target.as_deref(),
+            Some("Second")
+        );
+        cfg.retention_days = 1;
+        log.write(None, &cfg, time).unwrap();
+        assert_eq!(log.rows.len(), 2);
+        drop(log);
+        let log = Log::open(&dir, &cfg).unwrap();
+        let names = log
+            .rows
+            .iter()
+            .map(|(_, row)| row.target.as_deref().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["Second", "Last"]);
+        drop(log);
+        cfg.max_entries = 1;
+        let log = Log::open(&dir, &cfg).unwrap();
+        assert_eq!(log.rows.len(), 1);
+        assert_eq!(log.rows[0].1.target.as_deref(), Some("Last"));
+        drop(log);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn expiry_paging_and_ip_visibility() {
         let dir = std::env::temp_dir().join(format!("audit-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
@@ -376,4 +476,55 @@ mod tests {
         drop(state);
         fs::remove_dir_all(dir).unwrap();
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "run in release mode to measure audit query latency"]
+fn audit_query_benchmark() {
+    let dir = std::env::temp_dir().join(format!("audit-bench-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = Audit::default();
+    {
+        let log = Log::open(&dir, &cfg).unwrap();
+        let tx = log.db.begin_write().unwrap();
+        {
+            let mut table = tx.open_table(EVENTS).unwrap();
+            for i in 0..10000 {
+                let row = Entry {
+                    time: now(),
+                    event: if i % 5 == 0 {
+                        Event::Failed
+                    } else {
+                        Event::Login
+                    },
+                    target: Some(format!("Player{}", i % 200)),
+                    actor: None,
+                    ip: None,
+                };
+                table
+                    .insert(i, serde_json::to_vec(&row).unwrap().as_slice())
+                    .unwrap();
+            }
+        }
+        tx.commit().unwrap();
+    }
+    let start = std::time::Instant::now();
+    let log = Log::open(&dir, &cfg).unwrap();
+    eprintln!("open {:?}", start.elapsed());
+    for (global, input, expected) in [
+        (true, "", "1/286"),
+        (false, "Player17", "1/8"),
+        (false, "Absent", "No events"),
+    ] {
+        let query = Query::parse(global, input).unwrap();
+        assert!(log.read(&query, false, "", 0).unwrap().contains(expected));
+        let start = std::time::Instant::now();
+        for _ in 0..100 {
+            std::hint::black_box(log.read(&query, false, "", 0).unwrap());
+        }
+        eprintln!("{input:?} mean {:?}", start.elapsed() / 100);
+    }
+    drop(log);
+    std::fs::remove_dir_all(dir).unwrap();
 }

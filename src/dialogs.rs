@@ -474,8 +474,7 @@ impl Gate {
         );
     }
 
-    pub fn refresh_map(&self, player: &Player, now: Instant) {
-        let id = player.as_entity().get_id();
+    pub fn refresh_map(&self, player: &Player, id: u32, now: Instant) {
         let reopen = {
             let state = self.0.lock().unwrap();
             let Some(until) = state.visuals.maps.get(&id) else {

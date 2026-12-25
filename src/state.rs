@@ -363,6 +363,12 @@ impl State {
             .is_some_and(|deadline| now >= *deadline)
     }
 
+    pub fn needs_timer(&self, id: u32) -> bool {
+        self.deadlines.contains_key(&id)
+            || self.bars.contains_key(&id)
+            || self.visuals.maps.contains_key(&id)
+    }
+
     pub fn has_deadlines(&self) -> bool {
         !self.deadlines.is_empty()
     }
