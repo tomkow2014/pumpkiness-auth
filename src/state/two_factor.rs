@@ -1,3 +1,4 @@
+use super::hashing::Step;
 use super::*;
 use crate::factor::{self, ERROR, Factor, Secret};
 use std::path::Path;
@@ -260,13 +261,6 @@ impl State {
         self.sessions.insert(id, Session::NonResumable);
         Ok(())
     }
-    fn check_password(&mut self, name: &str, password: &str, now: Instant) -> Result<(), String> {
-        self.throttle(name, now, self.config.cooldowns.login_seconds)?;
-        self.reserve(1)?;
-        self.accounts[name].verify(password)?;
-        self.retries.remove(name);
-        Ok(())
-    }
     fn issue(&self, f: &mut Factor) -> Result<Vec<String>, String> {
         if self.config.two_factor.allow_recovery_codes {
             Ok(f.generate(self.config.two_factor.recovery_code_count)?)
@@ -341,13 +335,24 @@ impl State {
         Ok(())
     }
 
-    pub fn two_factor(
+    #[cfg(test)]
+    fn two_factor(
         &mut self,
         id: u32,
         name: &str,
         args: &[&str],
         now: Instant,
     ) -> Result<Reply, String> {
+        self.begin_factor(id, name, args, now)?.run(self, now)
+    }
+
+    pub fn begin_factor<'a>(
+        &mut self,
+        id: u32,
+        name: &'a str,
+        args: &'a [&'a str],
+        now: Instant,
+    ) -> Result<Step<'a, Reply>, String> {
         let signed = self.signed_in(id);
         let challenge = self.factors.pending.get(&id);
         if self.expired(id, now) {
@@ -364,13 +369,18 @@ impl State {
         match args {
             [] | ["status"] => {
                 if let Some(prompt) = self.factor_prompt(id) {
-                    return Ok(Reply::Message(prompt.into()));
+                    return Ok(Step::Ready(Reply::Message(prompt.into())));
                 }
-                Ok(Reply::Message(self.factor_info(name, Some(id), now)))
+                Ok(Step::Ready(Reply::Message(self.factor_info(
+                    name,
+                    Some(id),
+                    now,
+                ))))
             }
             ["cancel"] => {
+                self.check_idle(id)?;
                 self.factors.setups.remove(&id);
-                Ok(Reply::Message("Setup cancelled.".into()))
+                Ok(Step::Ready(Reply::Message("Setup cancelled.".into())))
             }
             ["enable", password] if signed || enrolling => {
                 if !self.config.two_factor.allow_enrollment {
@@ -379,19 +389,20 @@ impl State {
                 if a.factor.is_some() {
                     return Err("2FA is already enabled.".into());
                 }
-                self.check_password(name, password, now)?;
-                self.factor_key()?;
-                let secret = Secret::new(factor::random()?);
-                let cfg = &self.config.two_factor;
-                let (key, uri) = factor::setup(&secret, &cfg.issuer, name);
-                self.factors.setups.insert(
-                    id,
-                    Setup {
-                        secret,
-                        until: now + Duration::from_secs(cfg.setup_timeout_seconds.into()),
-                    },
-                );
-                Ok(Reply::Setup(key, uri))
+                self.recheck(id, name, password, now, move |state, now| {
+                    state.factor_key()?;
+                    let secret = Secret::new(factor::random()?);
+                    let cfg = &state.config.two_factor;
+                    let (key, uri) = factor::setup(&secret, &cfg.issuer, name);
+                    state.factors.setups.insert(
+                        id,
+                        Setup {
+                            secret,
+                            until: now + Duration::from_secs(cfg.setup_timeout_seconds.into()),
+                        },
+                    );
+                    Ok(Reply::Setup(key, uri))
+                })
             }
             ["confirm", code] if signed || enrolling => {
                 if !self.config.two_factor.allow_enrollment || a.factor.is_some() {
@@ -419,7 +430,7 @@ impl State {
                 account.factor = Some(f);
                 self.complete(id, name, account, false)?;
                 self.personal(super::Event::Enrolled, name, id);
-                Ok(Reply::Codes(codes, false))
+                Ok(Step::Ready(Reply::Codes(codes, false)))
             }
             ["disable" | "regenerate", password, code] if signed => {
                 if args[0] == "disable" && self.required(id, a) {
@@ -428,25 +439,29 @@ impl State {
                 if args[0] == "regenerate" && !self.config.two_factor.allow_recovery_codes {
                     return Err("Recovery codes are disabled.".into());
                 }
-                self.check_password(name, password, now)?;
-                let mut account = self.prove(name, code, false, now)?;
-                let reply = if args[0] == "disable" {
-                    account.factor = None;
-                    Reply::Message("2FA disabled.".into())
-                } else {
-                    Reply::Codes(self.issue(account.factor.as_mut().unwrap())?, true)
-                };
-                self.complete(id, name, account, false)?;
-                self.personal(
-                    if args[0] == "disable" {
-                        super::Event::Disabled
+                self.recheck(id, name, password, now, move |state, now| {
+                    if args[0] == "disable" && state.required(id, &state.accounts[name]) {
+                        return Err("2FA is required for this account.".into());
+                    }
+                    let mut account = state.prove(name, code, false, now)?;
+                    let reply = if args[0] == "disable" {
+                        account.factor = None;
+                        Reply::Message("2FA disabled.".into())
                     } else {
-                        super::Event::Regenerated
-                    },
-                    name,
-                    id,
-                );
-                Ok(reply)
+                        Reply::Codes(state.issue(account.factor.as_mut().unwrap())?, true)
+                    };
+                    state.complete(id, name, account, false)?;
+                    state.personal(
+                        if args[0] == "disable" {
+                            super::Event::Disabled
+                        } else {
+                            super::Event::Regenerated
+                        },
+                        name,
+                        id,
+                    );
+                    Ok(reply)
+                })
             }
             [code] | ["recover", code] if !signed && !enrolling => {
                 let recovery = args.len() == 2;
@@ -457,7 +472,7 @@ impl State {
                 if recovery && remaining <= 2 {
                     msg.push_str(&format!(" Only {remaining} recovery codes left."));
                 }
-                Ok(Reply::Message(msg))
+                Ok(Step::Ready(Reply::Message(msg)))
             }
             _ => Err(self
                 .factor_prompt(id)

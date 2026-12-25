@@ -99,7 +99,7 @@ impl State {
                     "two_factor"
                 }
             }
-            Some(i) if self.verifying.contains(&i) => "verifying",
+            Some(i) if self.check_idle(i).is_err() => "verifying",
             Some(i) if self.waiting.get(&i).is_some_and(|(known, _)| *known) || registered => {
                 "login"
             }

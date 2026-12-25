@@ -1,3 +1,4 @@
+use super::hashing::Step;
 use super::*;
 
 #[derive(Default)]
@@ -250,7 +251,8 @@ impl State {
     }
 
     // Console uses None. Player confirmations belong to this connection only.
-    pub fn unregister(
+    #[cfg(test)]
+    fn unregister(
         &mut self,
         actor: Option<u32>,
         name: &str,
@@ -258,6 +260,17 @@ impl State {
         input: &str,
         now: Instant,
     ) -> Result<bool, String> {
+        self.begin_unregister(actor, name, forced, input, now)?
+            .run(self, now)
+    }
+    pub fn begin_unregister<'a>(
+        &mut self,
+        actor: Option<u32>,
+        name: &str,
+        forced: bool,
+        input: &'a str,
+        now: Instant,
+    ) -> Result<Step<'a, bool>, String> {
         let key = self
             .lookup(name)
             .ok_or("No account for that name.")?
@@ -278,7 +291,7 @@ impl State {
             })
         {
             self.delete_account(&key)?;
-            return Ok(true);
+            return Ok(Step::Ready(true));
         }
         if forced {
             if !input.is_empty() {
@@ -290,12 +303,18 @@ impl State {
             }
             let mut words = input.split_whitespace();
             let password = words.next().ok_or("Specify your password.")?;
+            self.check_idle(actor.unwrap())?;
             self.sensitive(actor.unwrap(), name, &words.collect::<Vec<_>>(), now)?;
-            self.throttle(&key, now, self.config.cooldowns.login_seconds)?;
-            self.reserve(1)?;
-            self.accounts[&key].verify(password)?;
-            self.retries.remove(&key);
+            let account = key.clone();
+            return self.recheck(actor.unwrap(), &key, password, now, move |state, now| {
+                state.confirm_removal(actor, account, false, now);
+                Ok(false)
+            });
         }
+        self.confirm_removal(actor, key, true, now);
+        Ok(Step::Ready(false))
+    }
+    fn confirm_removal(&mut self, actor: Option<u32>, key: String, forced: bool, now: Instant) {
         self.confirmations.insert(
             actor,
             Confirmation {
@@ -305,7 +324,6 @@ impl State {
                 until: now + Duration::from_secs(30),
             },
         );
-        Ok(false)
     }
 
     fn delete_account(&mut self, key: &str) -> Result<(), String> {
@@ -317,6 +335,7 @@ impl State {
             .accounts
             .remove(key)
             .ok_or("No account for that name.")?;
+        self.invalidate_account(key);
         self.emit("unregistered", account.uuid.clone(), None);
         if let Some(id) = account.uuid {
             self.bound_ids.remove(&id);

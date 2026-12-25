@@ -4,7 +4,9 @@ use audit::Event;
 mod antibot;
 pub mod api;
 pub mod captcha;
+mod hashing;
 mod import;
+use hashing::{Origin, Pending, Ticket, Write};
 pub(crate) mod storage;
 pub mod two_factor;
 use administration::{Activity, Confirmation};
@@ -88,7 +90,7 @@ pub struct State {
     import_preview: Option<([u8; 32], Instant)>,
     locks: Lockouts,
     budget: Budget,
-    verifying: HashSet<u32>,
+    pending_hashes: Vec<Pending>,
     folded_names: HashSet<String>,
     bound_ids: HashSet<String>,
     pub kicks: HashMap<u32, u32>,
@@ -129,7 +131,7 @@ impl State {
             store,
             backups: Default::default(),
             budget: Budget::default(),
-            verifying: HashSet::new(),
+            pending_hashes: Vec::new(),
             folded_names: accounts.keys().map(|k| k.to_lowercase()).collect(),
             bound_ids: accounts.values().filter_map(|a| a.uuid.clone()).collect(),
             kicks: HashMap::new(),
@@ -157,6 +159,9 @@ impl State {
         let locales = crate::locale::Catalog::load(path.parent().unwrap(), &config)?;
         config.checkpoint(&path)?;
         locales.activate();
+        for task in &mut self.pending_hashes {
+            task.cancelled = true;
+        }
         self.recovered = false;
         self.import_preview = None;
         let policy_changed = config.two_factor != self.config.two_factor
@@ -223,7 +228,7 @@ impl State {
         self.factors.clear(entity);
         self.confirmations.remove(&Some(entity));
         self.waiting.remove(&entity);
-        self.verifying.remove(&entity);
+        self.cancel_hashes(entity);
         self.visuals.maps.remove(&entity);
         let can_resume = self.may_resume(entity, name);
         self.factors.access.remove(&entity);
@@ -331,7 +336,7 @@ impl State {
         self.factors.clear(entity);
         self.confirmations.remove(&Some(entity));
         self.waiting.remove(&entity);
-        self.verifying.remove(&entity);
+        self.cancel_hashes(entity);
         self.end_login(entity);
         self.sessions.remove(&entity);
         self.deadlines.remove(&entity);
@@ -339,6 +344,7 @@ impl State {
 
     pub fn join(&mut self, entity: u32, name: &str, now: Instant) -> &'static str {
         self.disconnect(entity);
+        self.invalidate_account(name);
         let registered = self.lookup(name).is_some();
         self.start_wait(entity, registered, now);
         self.prompt(name)
@@ -416,7 +422,9 @@ impl State {
                 crate::log_error(&format!("Cannot save account: {e}"));
                 UNAVAILABLE
             })?;
+        self.invalidate_account(name);
         if let Some(key) = old {
+            self.invalidate_account(key);
             self.accounts.remove(key);
         }
         self.accounts.insert(name.to_owned(), account);
@@ -429,6 +437,10 @@ impl State {
     }
 
     fn reserve(&mut self, count: usize) -> Result<(), String> {
+        self.pending_hashes.retain(Pending::alive);
+        if self.pending_hashes.len() >= 2 {
+            return Err("Authentication busy. Try again shortly.".into());
+        }
         self.budget
             .reserve(
                 self.config.failed_logins.hashes_per_second,
@@ -458,13 +470,12 @@ impl State {
         self.folded_names.contains(&folded)
     }
 
-    fn register(
-        &mut self,
+    fn registration_ip(
+        &self,
         name: &str,
-        uuid: Option<String>,
-        password: &str,
+        uuid: Option<&String>,
         entity: Option<u32>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<IpAddr>, String> {
         self.config.names.check(name)?;
         if self.lookup(name).is_some() {
             return Err("That name is already registered.".into());
@@ -472,10 +483,9 @@ impl State {
         if self.case_taken(name) {
             return Err(CASE_TAKEN.into());
         }
-        if uuid.as_ref().is_some_and(|id| self.bound_ids.contains(id)) {
+        if uuid.is_some_and(|id| self.bound_ids.contains(id)) {
             return Err("That UUID already has an account.".into());
         }
-        self.config.password.check_new(name, password)?;
         let registration_ip = match (entity, self.config.ip_limits.registrations) {
             (Some(id), limit) if limit > 0 => {
                 let ip = self
@@ -502,21 +512,10 @@ impl State {
             }
             _ => None,
         };
-        self.reserve(1)?;
-        let mut account = Account {
-            factor: None,
-            require_factor: false,
-            registered: Some(administration::timestamp()),
-            last_login: None,
-            last_ip: None,
-            uuid,
-            registration_ip,
-            exact_name: true,
-            imported: None,
-            salt: [0; 16],
-            hash: [0; 32],
-        };
-        account.set_password(password)?;
+        Ok(registration_ip)
+    }
+
+    fn save_registration(&mut self, name: &str, account: Account) -> Result<(), String> {
         self.save(None, name, account)?;
         self.emit("registered", self.accounts[name].uuid.clone(), None);
         self.activity.registrations += 1;
@@ -609,30 +608,7 @@ impl State {
         Ok(())
     }
 
-    fn change(
-        &mut self,
-        name: &str,
-        old: Option<&str>,
-        password: &str,
-        now: Instant,
-    ) -> Result<(), String> {
-        let key = self
-            .lookup(name)
-            .ok_or("No account for that name.")?
-            .to_owned();
-        let mut account = self.accounts[&key].clone();
-        self.config.password.check_new(name, password)?;
-        if let Some(old) = old {
-            self.throttle(&key, now, self.config.cooldowns.login_seconds)?;
-            if let Err(e) = self.reserve(2) {
-                self.retries.remove(&key);
-                return Err(e);
-            }
-            account.verify(old)?;
-        } else {
-            self.reserve(1)?;
-        }
-        account.set_password(password)?;
+    fn save_change(&mut self, key: String, account: Account) -> Result<(), String> {
         self.save(Some(&key), &key, account)?;
         self.emit("password_changed", self.accounts[&key].uuid.clone(), None);
         self.reconnects.remove(&key);
@@ -643,39 +619,47 @@ impl State {
         Ok(())
     }
 
-    pub fn admin(
+    pub fn begin_admin<'a>(
         &mut self,
+        actor: Option<u32>,
         verb: &str,
         name: &str,
         online: Option<(u32, String)>,
-        args: &[&str],
+        args: &[&'a str],
         now: Instant,
-    ) -> Result<&'static str, String> {
+    ) -> Result<Action<'a>, String> {
         let message = match (verb, args) {
             ("forceregister", [password]) => {
-                self.register(
+                return self.prepare_registration(
                     name,
-                    online.as_ref().map(|(_, uuid)| uuid.clone()),
+                    online.as_ref().map(|(_, u)| u.clone()),
                     password,
-                    online.as_ref().map(|(id, _)| *id),
-                )?;
-                "Account registered. Sign in with /login <password>."
+                    online.map(|(id, _)| id),
+                    Origin::Admin(actor),
+                );
             }
             ("forcechangepassword", [password]) => {
-                self.change(name, None, password, now)?;
-                "Password reset. Sign in with /login <password>."
+                return self.prepare_change(
+                    name,
+                    None,
+                    password,
+                    online.map(|(id, _)| id),
+                    Origin::Admin(actor),
+                    now,
+                );
             }
             ("forcelogin", []) => {
                 let (id, uuid) = online.ok_or("Player must be online.")?;
                 self.check_capacity(id)?;
                 self.finish_login(id, name, uuid, None, None)?;
-                return Ok(self
-                    .factor_prompt(id)
-                    .unwrap_or("Signed in by an administrator."));
+                return Ok(Action::Done(
+                    self.factor_prompt(id)
+                        .unwrap_or("Signed in by an administrator."),
+                ));
             }
             ("forcelogout", []) => {
                 if online.is_none() && self.reconnects.remove(name).is_some() {
-                    return Ok("Reconnect session revoked.");
+                    return Ok(Action::Done("Reconnect session revoked."));
                 }
                 let (id, _) = online.as_ref().ok_or("Player must be online.")?;
                 if !self.signed_in(*id) {
@@ -697,7 +681,46 @@ impl State {
         if let Some((id, _)) = online {
             self.join(id, name, now);
         }
-        Ok(message)
+        Ok(Action::Done(message))
+    }
+
+    #[cfg(test)]
+    fn admin(
+        &mut self,
+        verb: &str,
+        name: &str,
+        online: Option<(u32, String)>,
+        args: &[&str],
+        now: Instant,
+    ) -> Result<&'static str, String> {
+        let action = self.begin_admin(None, verb, name, online, args, now)?;
+        action.compute().finish(self, now)
+    }
+    #[cfg(test)]
+    fn register(
+        &mut self,
+        name: &str,
+        uuid: Option<String>,
+        password: &str,
+        entity: Option<u32>,
+    ) -> Result<(), String> {
+        self.prepare_registration(name, uuid, password, entity, Origin::Admin(None))?
+            .compute()
+            .finish(self, Instant::now())
+            .map(|_| ())
+    }
+    #[cfg(test)]
+    fn change(
+        &mut self,
+        name: &str,
+        old: Option<&str>,
+        password: &str,
+        now: Instant,
+    ) -> Result<(), String> {
+        self.prepare_change(name, old, password, None, Origin::Admin(None), now)?
+            .compute()
+            .finish(self, now)
+            .map(|_| ())
     }
 
     #[cfg(test)]
@@ -724,10 +747,9 @@ impl State {
         command: &str,
         now: Instant,
     ) -> Result<&'static str, String> {
-        match self.begin(entity, name, uuid, command, now)? {
-            Action::Done(msg) => Ok(msg),
-            Action::Verify(check) => check.verify().finish(self, now),
-        }
+        self.begin(entity, name, uuid, command, now)?
+            .compute()
+            .finish(self, now)
     }
 
     pub fn begin<'a>(
@@ -753,13 +775,9 @@ impl State {
                 }
                 ("logout", _) => Err("Usage: /logout".into()),
                 ("changepassword", [old, new, ..]) => {
+                    self.check_idle(entity)?;
                     self.sensitive(entity, name, &args[2..], now)?;
-                    self.change(name, Some(old), new, now)?;
-                    self.personal(Event::Password, name, entity);
-                    self.visuals.forms.remove(&entity);
-                    self.factors.clear(entity);
-                    self.sessions.insert(entity, Session::NonResumable);
-                    Ok(Action::Done("Password changed."))
+                    self.prepare_change(name, Some(old), new, Some(entity), Origin::Player, now)
                 }
                 ("changepassword", _) => Err("Usage: /changepassword <old> <new>".into()),
                 _ => Err("You are already signed in.".into()),
@@ -780,28 +798,17 @@ impl State {
         }
         match (verb.as_str(), args.as_slice(), key) {
             ("register", [password, confirm], None) => {
+                self.check_idle(entity)?;
                 self.check_capacity(entity)?;
                 self.throttle(name, now, self.config.cooldowns.register_seconds)?;
                 if password != confirm {
                     return Err("Passwords do not match.".into());
                 }
-                self.register(name, Some(uuid), password, Some(entity))?;
-                self.personal(Event::Registered, name, entity);
-                if self.required(entity, &self.accounts[name]) {
-                    self.challenge(entity, name, false, true, now);
-                    return Ok(Action::Done(two_factor::ENROLL));
-                }
-                self.waiting.remove(&entity);
-                self.deadlines.remove(&entity);
-                self.feed.methods.insert(entity, "registration");
-                self.sessions.insert(entity, Session::Authenticated);
-                Ok(Action::Done("Registered and signed in."))
+                self.prepare_registration(name, Some(uuid), password, Some(entity), Origin::Player)
             }
             ("login" | "l", [password], Some(key)) => {
                 self.check_capacity(entity)?;
-                if self.verifying.contains(&entity) {
-                    return Err("Already checking your password.".into());
-                }
+                self.check_idle(entity)?;
                 let ip = self.addresses.get(&entity).copied();
                 self.locks.check(&key, ip, now)?;
                 self.throttle(&key, now, self.config.cooldowns.login_seconds)?;
@@ -810,8 +817,9 @@ impl State {
                     self.retries.remove(&key);
                     return Err(e);
                 }
-                self.verifying.insert(entity);
+                let ticket = self.ticket(Some(entity), &key, None);
                 Ok(Action::Verify(LoginCheck {
+                    ticket,
                     entity,
                     key: key.clone(),
                     name: name.into(),
@@ -833,9 +841,11 @@ impl State {
 pub enum Action<'a> {
     Done(&'static str),
     Verify(LoginCheck<'a>),
+    Write(Box<Write<'a>>),
 }
 
 pub struct LoginCheck<'a> {
+    ticket: Ticket,
     entity: u32,
     key: String,
     name: String,
@@ -876,7 +886,7 @@ impl Checked<'_> {
             salt,
             ..
         } = check;
-        if !state.verifying.remove(&entity)
+        if !state.accept(&check.ticket)
             || state.signed_in(entity)
             || state.expired(entity, now)
             || state.addresses.get(&entity).copied() != ip

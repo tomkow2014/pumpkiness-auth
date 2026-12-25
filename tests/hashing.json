@@ -1,0 +1,16 @@
+[
+  {"player":"Alice","command":"register demo-only-123 demo-only-123"},
+  {"player":"Alice","expect":"Registered and signed in"},
+  {"player":"Bob","command":"register demo-only-456 demo-only-456"},
+  {"player":"Bob","expect":"Registered and signed in"},
+  {"player":"Alice","command":"changepassword demo-only-123 demo-only-789"},
+  {"player":"Alice","expect":"Password changed."},
+  {"player":"Bob","command":"logout"},
+  {"player":"Bob","expect":"Signed out."},
+  {"player":"Alice","command":"logout"},
+  {"player":"Alice","expect":"Signed out."},
+  {"player":"Alice","command":"login demo-only-789"},
+  {"player":"Alice","expect":"Signed in. Welcome back!"},
+  {"player":"Bob","command":"login demo-only-456"},
+  {"player":"Bob","expect":"Signed in. Welcome back!"}
+]

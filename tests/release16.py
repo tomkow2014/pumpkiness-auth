@@ -43,7 +43,7 @@ def run(root):
         with connect(port, "Alice") as (bot, events):
             expect(events, "Sign in with")
             bot.command("pea version")
-            expect(events, "PumpkinEssAuth v0.18.1")
+            expect(events, "PumpkinEssAuth v0.18.2")
             bot.command("login demo-only-123")
             expect(events, "Signed in. Welcome back!")
             row = snapshot(data, console, logs)["accounts"]["Alice"]

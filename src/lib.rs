@@ -488,7 +488,11 @@ impl Gate {
             let (pending, result) = {
                 let mut state = self.0.lock().unwrap();
                 let pending = state.factors.pending.get(&id).map(|c| c.registered);
-                let reply = state.two_factor(id, &name, &args, Instant::now());
+                let (mut state, reply) = match state.begin_factor(id, &name, &args, Instant::now())
+                {
+                    Ok(step) => step.resolve(self, state),
+                    Err(e) => (state, Err(e)),
+                };
                 if reply.is_ok() && matches!(args.first(), Some(&"enable" | &"cancel")) {
                     state.visuals.forms.remove(&id);
                 }
@@ -587,22 +591,16 @@ impl Gate {
             }
             return;
         }
-        let action = self.0.lock().unwrap().begin(
-            id,
-            &player.get_name(),
-            uuid::to_string(player.get_id()),
-            command,
-            Instant::now(),
-        );
-        let result = match action {
-            Ok(state::Action::Done(message)) => Ok(message),
-            Ok(state::Action::Verify(check)) => {
-                let checked = check.verify();
-                checked.finish(&mut self.0.lock().unwrap(), Instant::now())
-            }
-            Err(e) => Err(e),
+        let name = player.get_name();
+        let uuid = uuid::to_string(player.get_id());
+        let (result, penalty) = {
+            let mut state = self.0.lock().unwrap();
+            let (mut state, result) = match state.begin(id, &name, uuid, command, Instant::now()) {
+                Ok(action) => action.resolve(self, state),
+                Err(e) => (state, Err(e)),
+            };
+            (result, state.kicks.remove(&id))
         };
-        let penalty = self.0.lock().unwrap().kicks.remove(&id);
         if let Some(seconds) = penalty {
             kick(
                 player,

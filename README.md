@@ -414,7 +414,7 @@ cargo test --locked --release
 2. For a standalone offline Java server, set `online_mode = false` in the
    existing `[networking.java]` section of `pumpkin.toml`. Keep access private
    during setup. Approve `fs.write.data` when loading the plugin.
-3. Verify `Loaded pumpkinessauth (0.18.1)` and test the login gate before
+3. Verify `Loaded pumpkinessauth (0.18.2)` and test the login gate before
    allowing players in. Have trusted players claim existing names first,
    especially staff. Anyone who connects first can claim an unregistered name.
 
@@ -668,10 +668,13 @@ operator_reset_console_only = true  # Only the server console can reset an opera
   times. Expired entries are pruned. Shared IPs share a penalty. Disable the
   IP threshold when a proxy hides client addresses. Already authenticated
   players, reconnect tickets and admin force-login are unaffected.
-- `hashes_per_second` limits new scrypt work across players and administrators
-  in a rolling second. Registration, login and admin password resets reserve
-  one slot each. Password changes reserve two for verification and replacement.
-  Use at least `2` or `0` for unlimited. Busy requests can be retried.
+- `hashes_per_second` limits new password work across players and administrators
+  in a rolling second. Registration, normal login and admin password resets
+  reserve one slot each. Password changes and imported password upgrades
+  reserve two. Use at least `2` or set `0` to disable the rolling limit.
+  Auth separately limits concurrent password jobs to two per plugin instance,
+  including jobs still computing after a disconnect. Busy requests can be
+  retried and do not count as failed password attempts.
 - Set an individual timer to `0` to disable it. Unknown fields and invalid
   values prevent loading. Check the startup log before opening the server.
 
@@ -787,6 +790,11 @@ Run `python3 -B tests/integration.py` with a sibling PumpkinEss release build to
 
 Run `cargo test --release audit_query_benchmark -- --ignored --nocapture` for a native benchmark of 10,000 synthetic audit events.
 
+Run `cargo test --release password_lock_benchmark -- --ignored --nocapture`
+to sample state lock availability during native registration and password changes.
+
+Run `python3 -B tests/hashing.py` for overlapping registration, password changes and sign-ins on two Java connections. The reported times include the server and network.
+
 Run `python3 -B tests/audit.py` to check audit permissions, persistence, filtering and privacy.
 
 Run `python3 -B tests/backups.py` for rotation, restore confirmation, corruption handling and offline recovery.
@@ -823,9 +831,11 @@ verify preview cleanup, stale submissions, cancellation and recovery.
   plugin combination on a private server before use.
 - Use a protected connection. Password commands can be visible to clients,
   proxies, packet loggers and other plugins. Never reuse a Microsoft password.
-- Password hashing runs synchronously and needs about 32 MiB of working
-  memory plus plugin overhead. Login verification releases the shared state
-  lock while hashing. Registration and password updates still hold it.
-  There is no self-service password recovery.
+- Each scrypt operation needs about 32 MiB of working memory plus plugin
+  overhead. Auth releases its shared state lock during password verification
+  and hashing. It checks the connection and account again before applying
+  results. Disconnects, conflicting account updates or configuration reloads
+  can require a retry. Each command still computes synchronously, and Pumpkin
+  may serialize WASM calls. There is no self-service password recovery.
 - Tested with Java 26.4 on a disposable offline server. Bedrock and proxy
   identity forwarding remain untested.

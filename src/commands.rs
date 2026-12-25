@@ -428,10 +428,13 @@ pub async fn admin(
         )
         .await;
     }
+    let id = online.as_ref().map(|p| p.0);
+    let actor_id = actor.map(|p| p.as_entity().get_id());
     let message = {
         let mut state = gate.0.lock().unwrap();
-        let id = online.as_ref().map(|p| p.0);
-        let msg = state.admin(verb, name, online, &args, Instant::now())?;
+        let action = state.begin_admin(actor_id, verb, name, online, &args, Instant::now())?;
+        let (mut state, result) = action.resolve(gate, state);
+        let msg = result?;
         let event = match verb {
             "forceregister" => Event::ForceRegister,
             "forcechangepassword" => Event::ResetPassword,
@@ -491,13 +494,15 @@ pub async fn unregister(
         {
             return Err("Remove operator status before deleting this account.".into());
         }
-        if !state.unregister(
+        let step = state.begin_unregister(
             actor,
             name,
             matches!(removal, Removal::Admin(_)),
             input,
             Instant::now(),
-        )? {
+        )?;
+        let (mut state, removed) = step.resolve(gate, state);
+        if !removed? {
             let command = match removal {
                 Removal::Admin(_) => format!("/pea forceunregister {name} confirm"),
                 Removal::Player { prefixed: true } => "/pea unregister confirm".into(),
