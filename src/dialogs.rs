@@ -1,4 +1,5 @@
-// Java 26.4 (protocol 778). Pumpkin's structured dialog serializer is unfinished.
+// Pumpkin 0.3.1 exposes Java 26.4 and 26.4.1 as V264. Its dialog API lacks
+// named inputs, max_length and dynamic/custom submission for form values.
 // Encode network NBT directly so secrets never enter a console command.
 use crate::{
     Gate, factor, locale,
@@ -401,7 +402,7 @@ impl EventHandler<DialogClickActionEvent> for Gate {
     }
 }
 
-// Protocol 778. A private high map ID, never allocated in the world.
+// Protocols 778 and 779. A private high map ID, never allocated in the world.
 // The client sees the preview only while its real offhand is empty.
 pub const SCAN_SECONDS: u64 = 30;
 const MAP_ID: [u8; 4] = [0x80, 0x80, 0x80, 1];

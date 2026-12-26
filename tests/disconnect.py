@@ -1,4 +1,4 @@
-"""Exercise disconnect staging on a temporary local Pumpkin Java 26.4 server."""
+"""Exercise disconnect staging on a temporary local Pumpkin Java 26.4.1 server."""
 
 import gzip
 import json
@@ -28,6 +28,10 @@ class Client(mc.Bot):
             buf = BytesIO(data)
             mc.read_varint(buf)
             events.put(struct.unpack(">ddd", buf.read(24)))
+        elif kind == 85:  # Respawn carries the new dimension after its type ID.
+            buf = BytesIO(data)
+            mc.read_varint(buf)
+            events.put(buf.read(mc.read_varint(buf)).decode())
         elif kind == 125:
             events.put(mc.component(data))
         super().play(kind, data, events)
@@ -127,7 +131,9 @@ def saved_spawn(root, previous=0):
     stored = raw.split(b"pumpkinessauth", 1)[1]
     point = stored.split(b"\x08\x00\x06return", 1)[1]
     size = int.from_bytes(point[:2], "big")
-    assert tuple(json.loads(point[2:2 + size])["position"]) == DEST
+    point = json.loads(point[2:2 + size])
+    assert tuple(point["position"]) == DEST
+    assert point["world"] and point["dimension"] == "minecraft:overworld", point
     assert b"slot0" in stored and b"slot39" in stored
     return spawn, files[0].stat().st_mtime_ns
 
@@ -157,10 +163,19 @@ def run(root):
         with connect(port) as (bot, events):
             expect(events, spawn)
             expect(events, "Sign in with")
+            # A server-side move while locked must not change the return dimension.
+            console("execute in minecraft:the_nether run tp Tester 14 100 20")
+            expect(events, "minecraft:the_nether")
+            expect(events, (14.5, 100.0, 20.5))
+            # A reward given into a slot reserved for a saved stack must survive.
+            console("give Tester emerald 3")
+            console("clear Tester emerald 0")
+            expect(logs, "Found 3 matching")
             bot.command("login test-only-123")
+            expect(events, "minecraft:overworld")
             expect(events, DEST)
             expect(events, "Signed in.")
-            for item, count in [("diamond", 7), ("diamond_helmet", 1)]:
+            for item, count in [("diamond", 7), ("diamond_helmet", 1), ("emerald", 3)]:
                 console(f"clear Tester {item} 0")
                 expect(logs, f"Found {count} matching")
         expect(logs, "Tester left the game")

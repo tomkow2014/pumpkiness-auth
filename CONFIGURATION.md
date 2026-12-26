@@ -183,12 +183,23 @@ mode. Authentication restores the previous mode. Logout reapplies protection.
 
 On a normal disconnect, Pumpkin removes the player from the world and then
 fires the leave event before saving. PumpkinEssAuth uses that event to store
-the original coordinates, rotation, dimension, game mode and inventory in the player's
+the original coordinates, rotation, world, dimension, game mode and inventory in the player's
 NBT under `pumpkinessauth`. Pumpkin saves the ordinary position at the surface
 above that dimension’s spawn and the inventory empty. This also happens when
 a reconnect session is available. Disconnecting again before signing in
 preserves the original return point and items. The existing `at_spawn` and
 `empty_inventory` switches control both disconnect and login behavior.
+
+If a player changes dimensions while waiting, Auth returns them to the saved
+world and dimension. Older records without a world name still work. If the
+saved destination is unavailable or the move fails, Auth disconnects the
+player and keeps the return point for a retry. Load the original world under
+its saved name before the next login.
+
+Items added to occupied saved slots while a player waits move to free main
+inventory slots on login. If there is too little room, Auth disconnects the
+player before restoring any stacks. Free space in the live inventory before
+retrying. Leave the saved stacks in custom data intact.
 
 **Back up player data before upgrading.** Keep the plugin installed for
 restoration. Removing it while players are staged leaves their items and
@@ -198,7 +209,7 @@ plugins that strip custom entity data. To retire the plugin, disable
 players sign in and disconnect before removing it.
 
 If a crash skips the leave event, the last save may still contain the
-original position and inventory. Java 26.4 on Pumpkin 0.3.0 also stages
+original position and inventory. Java 26.4.1 on Pumpkin 0.3.1 also stages
 players when commands are published, before the initial chunk center and
 position are chosen. Bedrock sends its initial position before the join
 hook, so it depends on a successful previous disconnect save. This also
@@ -284,5 +295,5 @@ default. Enable its integration separately in PumpkinEss under
   results. Disconnects, conflicting account updates or configuration reloads
   can require a retry. Each command still computes synchronously, and Pumpkin
   may serialize WASM calls. There is no self-service password recovery.
-- Tested with Java 26.4 on a disposable offline server. Bedrock and proxy
+- Tested with Java 26.4.1 on a disposable offline server. Bedrock and proxy
   identity forwarding remain untested.

@@ -17,7 +17,7 @@
 
 PumpkinEssAuth works on its own. It saves accounts on your server, so you don’t need PumpkinEss or a separate database.
 
-1. Download `pumpkin_ess_auth.wasm` from [GitHub Releases](https://github.com/tomkow2014/pumpkiness-auth/releases). This build is for Pumpkin `0.3.0+26.4-26.70`.
+1. Download `pumpkin_ess_auth.wasm` from [GitHub Releases](https://github.com/tomkow2014/pumpkiness-auth/releases). This build is for Pumpkin `0.3.1+26.4.1-26.70`.
 2. Drop it into your server’s `plugins/` folder.
 3. If you’re running a standalone Java server in offline mode, set `online_mode = false` under `[networking.java]` in `pumpkin.toml`.
 4. Start Pumpkin, approve `fs.write.data` and run `/pea version` to check that Auth loaded.
@@ -26,7 +26,7 @@ PumpkinEssAuth works on its own. It saves accounts on your server, so you don’
 
 ## Getting started
 
-On Java 26.4, type `/register` to open the signup form. Next time you join, use `/login`. If you’d rather stick to chat, these commands work on any client.
+On Java 26.4.1, type `/register` to open the signup form. Next time you join, use `/login`. If you’d rather stick to chat, these commands work on any client.
 
 | To… | Try |
 | --- | --- |

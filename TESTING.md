@@ -7,7 +7,8 @@
 After building, run `python3 -B tests/disconnect.py` from the auth directory
 in this workspace. It uses the shared Java bot and a temporary loopback
 server. It inspects saved player NBT before reconnecting, restarts the
-server and checks password and session restoration.
+server and checks password and session restoration, including a dimension
+change and an inventory slot conflict while waiting for login.
 
 Run `python3 -B tests/migration.py /path/to/0.12.10.wasm` to test upgrading a disposable enrolled account.
 

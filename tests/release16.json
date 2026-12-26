@@ -1,7 +1,7 @@
 [
   {"registration":false},
   {"player":"Alice","command":"pea version"},
-  {"player":"Alice","expect":"PumpkinEssAuth v0.18.2"},
+  {"player":"Alice","expect":"PumpkinEssAuth v0.18.3"},
   {"player":"Bob","command":"register"},
   {"player":"Bob","expect":"Registration is closed"},
   {"player":"Alice","command":"login demo-only-123"},

@@ -32,7 +32,7 @@ block changes, interactions, item drops and inventory events to cancel them.
 
 ## Java authentication dialogs
 
-On Java 26.4, run `/register`, `/login` (or `/l`), `/changepassword` or
+On Java 26.4 and 26.4.1, run `/register`, `/login` (or `/l`), `/changepassword` or
 `/pea 2fa enable` without arguments to open the corresponding form. When
 login requires a second factor, `/2fa` opens the verification or enrollment
 screen. After sign-in it shows your status. Use `/pea dialog` to reopen the
@@ -266,7 +266,7 @@ With `restrict_registration = true`, attack mode rejects new names before
 they reach CAPTCHA. To let new players register after verification during
 a spike, set `restrict_registration = false` and `mode = "attack"`.
 
-Java 26.4 opens the verification dialog automatically. The same four digits
+Java 26.4 and 26.4.1 open the verification dialog automatically. The same four digits
 appear as a block pattern in chat. Use `/captcha 0123` or `/pea captcha 0123`
 to answer, including any leading zeros. Use `/captcha` to show it again.
 An incorrect four-digit answer replaces the challenge without extending

@@ -19,6 +19,53 @@ struct ReturnPoint {
     yaw: f32,
     pitch: f32,
     dimension: String,
+    // Pre-0.3.1 saves only identified the dimension.
+    #[serde(default)]
+    world: Option<String>,
+}
+
+impl ReturnPoint {
+    fn matches(&self, world: &str, dimension: &str) -> bool {
+        self.dimension == dimension && self.world.as_deref().is_none_or(|name| name == world)
+    }
+
+    async fn restore(&self, server: &Server, player: &Player) -> bool {
+        let current = player.get_world();
+        let yaw = Some(self.yaw);
+        let pitch = Some(self.pitch);
+        if self.matches(&current.get_id(), &current.get_dimension()) {
+            player.teleport(self.position, yaw, pitch, current).await;
+        } else {
+            let mut worlds = server
+                .get_all_worlds()
+                .into_iter()
+                .filter(|w| self.matches(&w.get_id(), &w.get_dimension()));
+            // A legacy dimension can have more than one candidate.
+            let Some(world) = worlds.next() else {
+                return false;
+            };
+            if worlds.next().is_some() {
+                return false;
+            }
+            player
+                .teleport_world(world, self.position, yaw, pitch)
+                .await;
+        }
+        // Both host calls return unit, even if another plugin cancelled the move.
+        let actual = player.get_world();
+        self.matches(&actual.get_id(), &actual.get_dimension())
+            && player.get_position() == self.position
+    }
+}
+
+// Reserve every saved slot before relocating any items received while locked.
+// A failed preflight leaves both the inventory and all saved stacks untouched.
+fn plan_moves(saved: &[bool; 41], occupied: &[bool; 41]) -> Option<Vec<(u8, u8)>> {
+    let mut free = (0..36).filter(|&i| !saved[i] && !occupied[i]);
+    (0..41)
+        .filter(|&i| saved[i] && occupied[i])
+        .map(|i| Some((i as u8, free.next()? as u8)))
+        .collect()
 }
 
 // Persist the mode with the player, including Essentials flight privileges.
@@ -68,7 +115,7 @@ fn mark(tag: NbtTag) -> NbtTree {
     }
 }
 
-// On Pumpkin 0.3.0 Java, command publication follows the play login packet
+// On Pumpkin Java, command publication follows the play login packet
 // and precedes selection of the first chunk center and teleport destination.
 impl EventHandler<PlayerCommandSendEvent> for Gate {
     async fn handle(&self, _: Server, handle: EventRef<'_, PlayerCommandSendEvent>) {
@@ -136,6 +183,7 @@ impl Gate {
                     yaw: player.get_yaw(),
                     pitch: player.get_pitch(),
                     dimension: world.get_dimension(),
+                    world: Some(world.get_id()),
                 };
                 let Ok(json) = serde_json::to_string(&point) else {
                     return;
@@ -251,25 +299,21 @@ impl Gate {
             entity.remove_custom_data(NS, "mode");
             entity.remove_custom_data(NS, "protected");
         }
-        if let Some(tree) = entity.get_custom_data(NS, "return")
-            && let Some(NbtTag::StringTag(json)) = tree.tags.get(tree.root as usize)
-            && let Ok(point) = serde_json::from_str::<ReturnPoint>(json)
-            && point.dimension == player.get_world().get_dimension()
-        {
-            player
-                .teleport(
-                    point.position,
-                    Some(point.yaw),
-                    Some(point.pitch),
-                    player.get_world(),
-                )
-                .await;
-            if player.get_position() == point.position {
+        if let Some(tree) = entity.get_custom_data(NS, "return") {
+            if let Some(NbtTag::StringTag(json)) = tree.tags.get(tree.root as usize)
+                && let Ok(point) = serde_json::from_str::<ReturnPoint>(json)
+                && point.restore(server, player).await
+            {
                 entity.remove_custom_data(NS, "return");
+            } else {
+                crate::kick(player, "Player data could not be restored.").await;
+                return false;
             }
         }
         if entity.has_custom_data(NS, "stored") {
-            for slot in 0..=40 {
+            let mut saved = [false; 41];
+            let mut items = Vec::new();
+            for slot in 0..=40u8 {
                 let key = format!("slot{slot}");
                 if let Some(tree) = entity.get_custom_data(NS, &key) {
                     let Some(stack) = ItemStack::from_nbt(&tree) else {
@@ -277,19 +321,23 @@ impl Gate {
                             .await;
                         return false;
                     };
-                    if let Some(extra) = player.get_inventory_item(slot) {
-                        let Some(free) = (0..36).find(|i| {
-                            player.get_inventory_item(*i).is_none()
-                                && !entity.has_custom_data(NS, &format!("slot{i}"))
-                        }) else {
-                            crate::kick(player, "Inventory conflict. Please contact staff.").await;
-                            return false;
-                        };
-                        player.set_inventory_item(free, Some(extra)).await;
-                    }
-                    player.set_inventory_item(slot, Some(stack)).await;
-                    entity.remove_custom_data(NS, &key);
+                    saved[slot as usize] = true;
+                    items.push((slot, stack));
                 }
+            }
+            let occupied = std::array::from_fn(|i| player.get_inventory_item(i as u8).is_some());
+            let Some(moves) = plan_moves(&saved, &occupied) else {
+                crate::kick(player, "Inventory conflict. Please contact staff.").await;
+                return false;
+            };
+            for (slot, stack) in items {
+                if let Some((_, free)) = moves.iter().find(|(from, _)| *from == slot) {
+                    player
+                        .set_inventory_item(*free, player.get_inventory_item(slot))
+                        .await;
+                }
+                player.set_inventory_item(slot, Some(stack)).await;
+                entity.remove_custom_data(NS, &format!("slot{slot}"));
             }
             entity.remove_custom_data(NS, "stored");
         }
@@ -317,5 +365,43 @@ impl Gate {
         self.0.lock().unwrap().ready(player.as_entity().get_id());
         effects.play(player, registered);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn return_points_preserve_world_and_read_legacy_saves() {
+        let mut point: ReturnPoint = serde_json::from_str(
+            r#"{"position":[1,64,2],"yaw":45,"pitch":0,"dimension":"minecraft:the_nether"}"#,
+        )
+        .unwrap();
+        assert!(point.matches("world", "minecraft:the_nether"));
+        assert!(!point.matches("world", "minecraft:overworld"));
+        point.world = Some("second".into());
+        let point: ReturnPoint =
+            serde_json::from_str(&serde_json::to_string(&point).unwrap()).unwrap();
+        assert!(point.matches("second", "minecraft:the_nether"));
+        assert!(!point.matches("world", "minecraft:the_nether"));
+    }
+
+    #[test]
+    fn conflicts_reserve_main_slots_and_never_use_equipment_as_spillover() {
+        let mut saved = [false; 41];
+        let mut occupied = [false; 41];
+        for i in [0, 1, 39, 40] {
+            saved[i] = true;
+        }
+        for i in [0, 2, 39, 40] {
+            occupied[i] = true;
+        }
+        assert_eq!(
+            plan_moves(&saved, &occupied),
+            Some(vec![(0, 3), (39, 4), (40, 5)])
+        );
+        occupied[5..36].fill(true);
+        assert_eq!(plan_moves(&saved, &occupied), None);
     }
 }

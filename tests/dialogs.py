@@ -48,7 +48,7 @@ class Client(disconnect.Client):
         def tag(s):
             b = s.encode()
             return len(b).to_bytes(2, "big") + b
-        body = b""
+        body = b"\x00"  # An absent custom payload is a length-prefixed TAG_End.
         if values:
             body = b"\x0a" + b"".join(b"\x08" + tag(k) + tag(v) for k,v in values.items()) + b"\0"
         self.send(68, mc.string(ref.decode()) + mc.varint(len(body)) + body)
