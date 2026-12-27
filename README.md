@@ -13,6 +13,20 @@
   <a href="AUTH_API.md">Authentication API</a>
 </p>
 
+<details>
+  <summary>Preview</summary>
+
+  <p align="center">
+    <img src="assets/register.gif" alt="A new player runs /register, fills in the Create your account form and is signed in.">
+  </p>
+  <p align="center">
+    <img src="assets/login.gif" alt="After signing out, a player runs /login and signs back in through the Welcome back form.">
+  </p>
+  <p align="center">
+    <img src="assets/two_factor.gif" alt="A signed-in player runs /pea 2fa enable, confirms their password and opens the QR code map in Connect your authenticator.">
+  </p>
+</details>
+
 ## Install
 
 PumpkinEssAuth works on its own. It saves accounts on your server, so you don’t need PumpkinEss or a separate database.
