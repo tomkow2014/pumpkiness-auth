@@ -7,6 +7,7 @@ import re
 import shutil
 import tempfile
 import time
+import tomllib
 from pathlib import Path
 
 import disconnect
@@ -45,11 +46,9 @@ def run(root):
     with start(root) as (port, console, logs), connect(port) as (bot, events):
         generated = config.read_text()
         assert generated.index("[cooldowns]") < generated.index("[two_factor]")
-        defaults = generated.split("[two_factor]\n", 1)[1]
-        assert defaults.startswith("enabled = false  #")
-        plain = {line.split()[0] for line in defaults.splitlines() if " = " in line and "  #" not in line}
-        assert plain == {"allow_recovery_codes", "recovery_code_count", "setup_timeout_seconds",
-                         "login_timeout_seconds", "limit", "cooldown_seconds", "reconnect_seconds"}
+        defaults = tomllib.loads(generated)["two_factor"]
+        assert defaults == tomllib.loads((PROJECT / "config.example.toml").read_text())["two_factor"]
+        assert defaults["enabled"] is False and defaults["allow_enrollment"] is False
         expect(events, "Register with")
         bot.command("register test-only-123 test-only-123")
         expect(events, "Registered and signed in")

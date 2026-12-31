@@ -31,12 +31,14 @@
 
 PumpkinEssAuth works on its own. It saves accounts on your server, so you don’t need PumpkinEss or a separate database.
 
-1. Download `pumpkin_ess_auth.wasm` from [GitHub Releases](https://github.com/tomkow2014/pumpkiness-auth/releases). This build is for Pumpkin `0.3.1+26.4.1-26.70`.
+1. Download **`pumpkin_ess_auth.zip`** from [GitHub Releases](https://github.com/tomkow2014/pumpkiness-auth/releases) and extract `pumpkin_ess_auth.wasm`. This build is for Pumpkin `0.3.1+26.4.1-26.70`.
 2. Drop it into your server’s `plugins/` folder.
 3. If you’re running a standalone Java server in offline mode, set `online_mode = false` under `[networking.java]` in `pumpkin.toml`.
 4. Start Pumpkin, approve `fs.write.data` and run `/pea version` to check that Auth loaded.
 
 **Already have players?** In offline mode, whoever registers a name first gets it. Give your staff and regulars a chance to register before you open the server to everyone. You can also [import accounts from AuthMe](COMMANDS.md#importing-authme-accounts).
+
+Use a unique password and a protected connection. Clients, proxies and other plugins can log password commands. See [limitations](CONFIGURATION.md#limits) before opening your server.
 
 ## Getting started
 
@@ -72,10 +74,12 @@ rustup toolchain install 1.100.1 --profile minimal --target wasm32-wasip3
 cargo +1.100.1 build --locked --release --target wasm32-wasip3
 ```
 
-You’ll find the plugin at `target/wasm32-wasip3/release/pumpkin_ess_auth.wasm`. See the [testing guide](TESTING.md) for integration tests and benchmarks.
+You’ll find the plugin at `target/wasm32-wasip3/release/pumpkin_ess_auth.wasm`. Run `python3 tools/package.py` to build a ZIP alongside it with the source, license and notices.
 
 ## License
 
-[GNU GPL version 3 only](LICENSE)
+[GNU GPL version 3 only](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.txt)
+
+[Testing guide](TESTING.md) · [Release checklist](RELEASE.md)
 
 **Unofficial Minecraft plugin.** PumpkinEssAuth is not affiliated with or endorsed by PumpkinMC, Mojang or Microsoft.

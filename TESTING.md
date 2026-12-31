@@ -4,6 +4,10 @@
 
 ## Integration tests and benchmarks
 
+These tests use Python 3.11+ and the local plugin-dev workspace. They expect
+`../tools/multiplayer_test.py` and `../../pumpkin-X64-v3-Linux` relative to this repository.
+The Rust tests and release build work without those files.
+
 After building, run `python3 -B tests/disconnect.py` from the auth directory
 in this workspace. It uses the shared Java bot and a temporary loopback
 server. It inspects saved player NBT before reconnecting, restarts the
